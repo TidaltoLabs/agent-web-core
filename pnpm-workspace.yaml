@@ -2,7 +2,7 @@ packages:
   - "packages/*"
 
 overrides:
-  "@tidaltolabs/agent-protocol": "github:TidaltoLabs/agent-protocol#path:ts"
+  "@tidaltolabs/agent-protocol": "git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts"
 
 allowBuilds:
   "@tidaltolabs/agent-protocol": true
