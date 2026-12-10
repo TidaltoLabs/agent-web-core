@@ -78,8 +78,8 @@ jobs:
           npm --version
           CLIENT_TGZ=$(ls release-tarballs/tidaltolabs-agent-client-*.tgz | head -n 1)
           STATE_TGZ=$(ls release-tarballs/tidaltolabs-agent-state-*.tgz | head -n 1)
-          npm publish "$CLIENT_TGZ" --access public --provenance
-          npm publish "$STATE_TGZ" --access public --provenance
+          npm publish "$PWD/$CLIENT_TGZ" --access public --provenance
+          npm publish "$PWD/$STATE_TGZ" --access public --provenance
 
   github-release:
     name: Create GitHub Release

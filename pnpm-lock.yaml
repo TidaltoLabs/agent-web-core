@@ -4,16 +4,13 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  '@tidaltolabs/agent-protocol': git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-
 importers:
 
   .:
     devDependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts
+        specifier: ^0.1.0
+        version: 0.1.0
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
@@ -30,8 +27,8 @@ importers:
   packages/agent-client:
     dependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts
+        specifier: ^0.1.0
+        version: 0.1.0
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -46,8 +43,8 @@ importers:
         specifier: workspace:^
         version: link:../agent-client
       '@tidaltolabs/agent-protocol':
-        specifier: git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts
+        specifier: ^0.1.0
+        version: 0.1.0
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -199,9 +196,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts':
-    resolution: {gitHosted: true, path: ts, tarball: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760}
-    version: 0.1.0
+  '@tidaltolabs/agent-protocol@0.1.0':
+    resolution: {integrity: sha512-hgquRRQI0I9zBeRp0N+gXKduBAjP7tNjMlKbLFxx1vCjiD31b91pYmSRs5PBAbMzaiywFF9uarj+gb5Mtl9ABQ==}
     engines: {node: '>=22'}
 
   '@types/chai@5.2.3':
@@ -652,7 +648,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts': {}
+  '@tidaltolabs/agent-protocol@0.1.0': {}
 
   '@types/chai@5.2.3':
     dependencies:
