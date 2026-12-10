@@ -63,26 +63,23 @@ jobs:
       name: npm
     permissions:
       id-token: write
+      contents: read
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
+      - run: npm install -g npm@latest
       - uses: actions/download-artifact@v4
         with:
           name: release-tarballs
           path: release-tarballs/
-      - name: Publish packages in topological order
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Publish packages in topological order (OIDC Trusted Publishing)
         run: |
+          npm --version
           CLIENT_TGZ=$(ls release-tarballs/tidaltolabs-agent-client-*.tgz | head -n 1)
           STATE_TGZ=$(ls release-tarballs/tidaltolabs-agent-state-*.tgz | head -n 1)
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            npm config set "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}"
-          fi
-          npm publish "$CLIENT_TGZ" --access public
-          npm publish "$STATE_TGZ" --access public
+          npm publish "$CLIENT_TGZ" --access public --provenance
+          npm publish "$STATE_TGZ" --access public --provenance
 
   github-release:
     name: Create GitHub Release
