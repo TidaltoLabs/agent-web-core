@@ -1,5 +1,5 @@
 import { formatSseFrame, parseSseFrame } from "@tidaltolabs/agent-protocol";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AgentClient } from "../packages/agent-client/src/index.js";
 import {
   TaskBoardController,
@@ -300,5 +300,106 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(s2.steps).toHaveLength(2);
     expect(s2.steps[0]?.title).toBe("改");
     expect(s2.steps[1]?.status).toBe("cached");
+  });
+
+  it("buildHitlResolution 构造审批回执且 TaskBoardController 支持自动轮询暂停与重唤醒", async () => {
+    const ctrl = new TurnController();
+    expect(ctrl.buildHitlResolution("approve")).toBeNull();
+
+    ctrl.applyFrame(
+      makeFrame("hitl_request", {
+        seq: 1,
+        requestId: "hitl_job_1",
+        kind: "approval",
+        prompt: "确认创建每日汇报定时任务？",
+        options: [
+          { id: "approve", label: "批准" },
+          { id: "reject", label: "拒绝" }
+        ]
+      })
+    );
+    expect(ctrl.buildHitlResolution("approve")).toEqual({
+      requestId: "hitl_job_1",
+      selectedOptionId: "approve",
+      approved: true
+    });
+    expect(ctrl.buildHitlResolution("reject")).toEqual({
+      requestId: "hitl_job_1",
+      selectedOptionId: "reject",
+      approved: false
+    });
+    expect(ctrl.buildHitlResolution("custom_ok", false, { reason: "manual" })).toEqual({
+      requestId: "hitl_job_1",
+      selectedOptionId: "custom_ok",
+      approved: false,
+      payload: { reason: "manual" }
+    });
+
+    vi.useFakeTimers();
+    try {
+      let pollPhase = 0;
+      let listCalls = 0;
+      const pollClient = new AgentClient({
+        fetchImpl: async () => {
+          listCalls += 1;
+          if (pollPhase === 0 || pollPhase === 2) {
+            return Response.json([
+              { taskUid: "t_auto", taskType: "deep_report", title: "自动报告", status: "running", progressPct: 50 }
+            ]);
+          }
+          return Response.json([
+            { taskUid: "t_auto", taskType: "deep_report", title: "自动报告", status: "succeeded", progressPct: 100 }
+          ]);
+        }
+      });
+
+      const board = new TaskBoardController();
+      const stop = board.startAutoRefresh(pollClient, { conversationUid: "c_auto", intervalMs: 500 });
+
+      // 首次拉取立即触发并激活定时器
+      await vi.advanceTimersByTimeAsync(10);
+      expect(listCalls).toBe(1);
+      expect(board.getState().activeCount).toBe(1);
+
+      // 下一轮变为 succeeded -> activeCount 归零并自动停表
+      pollPhase = 1;
+      await vi.advanceTimersByTimeAsync(520);
+      expect(listCalls).toBe(2);
+      expect(board.getState().activeCount).toBe(0);
+
+      // 停表后继续推进时间，不应多余请求
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(listCalls).toBe(2);
+
+      // 收到新 async_task_created 应自动重唤醒轮询
+      pollPhase = 2;
+      board.applyFrame(
+        makeFrame("async_task_created", {
+          seq: 10,
+          taskUid: "t_new",
+          taskType: "pdf_export",
+          title: "新PDF",
+          status: "queued"
+        })
+      );
+      await vi.advanceTimersByTimeAsync(520);
+      expect(listCalls).toBe(3);
+
+      // 手动彻底停止后，后续再收 async_task_created 不再重唤醒
+      stop();
+      board.applyFrame(
+        makeFrame("async_task_created", {
+          seq: 11,
+          taskUid: "t_after_stop",
+          taskType: "pdf_export",
+          title: "停止后",
+          status: "queued"
+        })
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

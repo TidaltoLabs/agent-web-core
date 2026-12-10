@@ -1,4 +1,4 @@
-import type { AgentClient, StreamRunOptions } from "@tidaltolabs/agent-client";
+import type { AgentClient, HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
 import type { SseEventFrame } from "@tidaltolabs/agent-protocol";
 import { createInitialTurnState, reduceTurnFrame, type TurnViewState } from "./turn-reducer.js";
 
@@ -79,6 +79,27 @@ export class TurnController {
   setAllStepsExpanded(expanded: boolean): void {
     const steps = this.state.steps.map((s) => ({ ...s, expanded }));
     this.setState({ ...this.state, steps });
+  }
+
+  /**
+   * 根据当前挂起的 HITL 请求与用户选项快速组装标准确认回执。
+   */
+  buildHitlResolution(
+    selectedOptionId: string,
+    approved?: boolean,
+    payload?: Record<string, unknown>
+  ): HitlResolution | null {
+    const pending = this.state.pendingHitl;
+    if (!pending) {
+      return null;
+    }
+    const inferredApproved = approved ?? !/^(reject|cancel|deny|abort)$/i.test(selectedOptionId);
+    return {
+      requestId: pending.requestId,
+      selectedOptionId,
+      approved: inferredApproved,
+      ...(payload !== undefined ? { payload } : {})
+    };
   }
 
   /**

@@ -30,7 +30,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
   ],
   "publishConfig": {
     "access": "public"
@@ -40,7 +43,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');if(fs.existsSync('../agent-client/tsconfig.json')&&!fs.existsSync('../agent-client/dist/index.d.ts'))cp.execSync('npx tsc -p ../agent-client/tsconfig.json',{stdio:'inherit'})\" && tsc -p tsconfig.json",
+    "prepare": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');if(fs.existsSync('../agent-client/tsconfig.json')&&!fs.existsSync('../agent-client/dist/index.d.ts'))cp.execSync('npx tsc -p ../agent-client/tsconfig.json',{stdio:'inherit'});if(fs.existsSync('tsconfig.json'))cp.execSync('tsc -p tsconfig.json',{stdio:'inherit'})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
   "dependencies": {

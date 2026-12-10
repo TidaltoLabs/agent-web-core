@@ -31,7 +31,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
   ],
   "publishConfig": {
     "access": "public"
@@ -41,7 +44,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "tsc -p tsconfig.json",
+    "prepare": "node -e \"if(require('node:fs').existsSync('tsconfig.json'))require('node:child_process').execSync('tsc -p tsconfig.json',{stdio:'inherit'})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
   "dependencies": {

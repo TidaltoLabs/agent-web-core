@@ -36,6 +36,8 @@ export class TaskBoardController {
   private loading = false;
   private error: string | null = null;
   private readonly listeners = new Set<TaskBoardListener>();
+  private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private autoRefreshCtx: { client: AgentClient; conversationUid?: string; intervalMs: number } | null = null;
 
   getState(): TaskBoardState {
     return buildState(this.tasksMap, this.loading, this.error);
@@ -94,6 +96,7 @@ export class TaskBoardController {
         summaryPayload: p.summaryPayload
       });
       this.emit();
+      this.ensureAutoRefreshTimer();
       return;
     }
 
@@ -113,7 +116,66 @@ export class TaskBoardController {
         errorMessage: p.errorMessage ?? prev?.errorMessage ?? null
       });
       this.emit();
+      if (ACTIVE_STATUSES.has(p.status)) {
+        this.ensureAutoRefreshTimer();
+      } else if (this.getState().activeCount === 0) {
+        this.clearRefreshTimer();
+      }
     }
+  }
+
+  private clearRefreshTimer(): void {
+    if (this.refreshTimer !== null) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+  }
+
+  private ensureAutoRefreshTimer(): void {
+    if (!this.autoRefreshCtx || this.refreshTimer !== null || this.getState().activeCount === 0) {
+      return;
+    }
+    const { client, conversationUid, intervalMs } = this.autoRefreshCtx;
+    this.refreshTimer = setInterval(() => {
+      void this.refresh(client, conversationUid)
+        .then(() => {
+          if (this.getState().activeCount === 0) {
+            this.clearRefreshTimer();
+          }
+        })
+        .catch(() => undefined);
+    }, intervalMs);
+  }
+
+  /**
+   * 注册任务看板周期自动轮询：存在进行中任务时按间隔拉取，归零后自动暂停并等待新任务重新唤醒。
+   */
+  startAutoRefresh(
+    client: AgentClient,
+    options: { conversationUid?: string; intervalMs?: number } = {}
+  ): () => void {
+    this.clearRefreshTimer();
+    this.autoRefreshCtx = {
+      client,
+      conversationUid: options.conversationUid,
+      intervalMs: Math.max(200, options.intervalMs ?? 2000)
+    };
+    void this.refresh(client, options.conversationUid)
+      .then(() => {
+        this.ensureAutoRefreshTimer();
+      })
+      .catch(() => undefined);
+    return () => {
+      this.stopAutoRefresh();
+    };
+  }
+
+  /**
+   * 彻底停止自动轮询并清除上下文配置（建议在页面或组件卸载时调用）。
+   */
+  stopAutoRefresh(): void {
+    this.clearRefreshTimer();
+    this.autoRefreshCtx = null;
   }
 
   /**
