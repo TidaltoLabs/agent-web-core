@@ -1,0 +1,304 @@
+import { formatSseFrame, parseSseFrame } from "@tidaltolabs/agent-protocol";
+import { describe, expect, it } from "vitest";
+import { AgentClient } from "../packages/agent-client/src/index.js";
+import {
+  TaskBoardController,
+  TurnController,
+  createInitialTurnState,
+  reduceTurnFrame
+} from "../packages/agent-state/src/index.js";
+
+function makeFrame(event: string, payload: Record<string, unknown>) {
+  return parseSseFrame(formatSseFrame(event, payload));
+}
+
+describe("TurnController 与 TaskBoardController 状态机", () => {
+  it("完整归约 13 类 SSE 事件并处理思考自动收起、Subagent 嵌套、悬空占位符剔除", () => {
+    const ctrl = new TurnController();
+    const snapshots: number[] = [];
+    const unsub = ctrl.subscribe((s) => snapshots.push(s.lastSeq));
+
+    ctrl.applyFrame(makeFrame("run_started", { seq: 1, runId: "r1", conversationUid: "c1", mode: "assistant" }));
+    ctrl.applyFrame(makeFrame("thinking_delta", { seq: 2, delta: "先检索指标定义..." }));
+    expect(ctrl.getState().thinking.collapsed).toBe(false);
+
+    ctrl.applyFrame(makeFrame("step_start", { seq: 3, stepId: "s1", toolName: "subagent_call", title: "委派指标分析" }));
+    ctrl.applyFrame(
+      makeFrame("subagent_step", {
+        seq: 4,
+        parentStepId: "s1",
+        subagentId: "sub_1",
+        subagentTitle: "数据子代理",
+        stepId: "sub_step_1",
+        status: "running",
+        title: "查询 SQL"
+      })
+    );
+    expect(ctrl.getState().steps[0]?.expanded).toBe(true);
+    expect(ctrl.getState().steps[0]?.subagentSteps).toHaveLength(1);
+
+    ctrl.applyFrame(makeFrame("step_end", { seq: 5, stepId: "s1", status: "ok", latencyMs: 120, summary: "完成" }));
+    ctrl.applyFrame(
+      makeFrame("chart", {
+        seq: 6,
+        chartId: "rev_q4",
+        chartType: "bar",
+        title: "Q4 营收",
+        option: { series: [] }
+      })
+    );
+    ctrl.applyFrame(
+      makeFrame("evidence_table", {
+        seq: 7,
+        tableId: "tbl1",
+        title: "明细表",
+        columns: ["部门", "营收"],
+        rows: [["研发", 100]],
+        totalRows: 1
+      })
+    );
+    // 故意包含一个合法占位符 rev_q4 与一个未推送产物的悬空占位符 missing_chart
+    ctrl.applyFrame(
+      makeFrame("content_delta", { seq: 8, delta: "结果见下图：\n[[chart:rev_q4]]\n[[chart:missing_chart]]" })
+    );
+    // 收到正文首个增量字符时，思考面板应自动收起
+    expect(ctrl.getState().thinking.collapsed).toBe(true);
+
+    // 幂等过滤旧 seq
+    ctrl.applyFrame(makeFrame("content_delta", { seq: 8, delta: "重复" }));
+    expect(ctrl.getState().content).not.toContain("重复");
+
+    ctrl.applyFrame(
+      makeFrame("done", {
+        seq: 9,
+        finishReason: "stop",
+        usage: { promptTokens: 50, completionTokens: 20, totalTokens: 70 }
+      })
+    );
+
+    const final = ctrl.getState();
+    expect(final.status).toBe("completed");
+    expect(final.cleanContent).toContain("[[chart:rev_q4]]");
+    expect(final.cleanContent).not.toContain("[[chart:missing_chart]]");
+    expect(final.chartPlaceholders).toEqual(["rev_q4"]);
+    expect(final.evidenceTables).toHaveLength(1);
+
+    // 手动展开/折叠切换
+    ctrl.toggleThinking();
+    expect(ctrl.getState().thinking.collapsed).toBe(false);
+    ctrl.setAllStepsExpanded(false);
+    expect(ctrl.getState().steps[0]?.expanded).toBe(false);
+    ctrl.toggleStep("s1");
+    expect(ctrl.getState().steps[0]?.expanded).toBe(true);
+
+    ctrl.reset();
+    expect(ctrl.getState().status).toBe("idle");
+    unsub();
+    expect(snapshots[0]).toBe(0);
+  });
+
+  it("支持 HITL 暂停状态归约及 Error 帧归约", () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(st, makeFrame("run_started", { seq: 1, runId: "r2", conversationUid: "c2", mode: "default" }));
+    st = reduceTurnFrame(
+      st,
+      makeFrame("hitl_request", {
+        seq: 2,
+        requestId: "req_approve",
+        kind: "approval",
+        prompt: "是否批准创建每小时定时巡检任务？",
+        options: [
+          { id: "approve", label: "批准" },
+          { id: "reject", label: "拒绝" }
+        ]
+      })
+    );
+    st = reduceTurnFrame(st, makeFrame("done", { seq: 3, finishReason: "hitl_paused", usage: {} }));
+    expect(st.status).toBe("awaiting_hitl");
+    expect(st.pendingHitl?.requestId).toBe("req_approve");
+
+    const errState = reduceTurnFrame(
+      st,
+      makeFrame("error", { seq: 4, errorCode: "UPSTREAM_500", message: "服务暂不可用", retryable: true })
+    );
+    expect(errState.status).toBe("error");
+    expect(errState.error?.retryable).toBe(true);
+  });
+
+  it("TaskBoardController 实时融合 async_task 事件与 REST 快照/取消", async () => {
+    const client = new AgentClient({
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/tasks")) {
+          return Response.json([
+            { taskUid: "t_init", taskType: "excel", title: "导出表格", status: "running", progressPct: 20 }
+          ]);
+        }
+        return Response.json({ cancelled: true });
+      }
+    });
+
+    const board = new TaskBoardController();
+    await board.refresh(client);
+    expect(board.getState().activeCount).toBe(1);
+
+    board.applyFrame(
+      makeFrame("async_task_created", {
+        seq: 1,
+        taskUid: "t_rep",
+        taskType: "deep_report",
+        title: "周报",
+        status: "queued"
+      })
+    );
+    expect(board.getState().activeCount).toBe(2);
+
+    board.applyFrame(
+      makeFrame("async_task_updated", {
+        seq: 2,
+        taskUid: "t_rep",
+        status: "succeeded",
+        stage: "done",
+        progressPct: 100
+      })
+    );
+    expect(board.getState().activeCount).toBe(1);
+
+    expect(await board.cancelTask(client, "t_init")).toBe(true);
+    expect(board.getState().activeCount).toBe(0);
+
+    // refresh 失败记录错误信息并向外抛错
+    const errClient = new AgentClient({
+      fetchImpl: async () => new Response("server error", { status: 500 })
+    });
+    await expect(board.refresh(errClient, "c_err")).rejects.toThrow();
+    expect(board.getState().error).toBeTruthy();
+  });
+
+  it("TurnController 通过 runStream 与 resumeIfActive 驱动归约及任务/拒答终态", async () => {
+    const sse = [
+      formatSseFrame("run_started", { seq: 1, runId: "r_stream", conversationUid: "c_stream", mode: "default" }),
+      formatSseFrame("subagent_step", {
+        seq: 2,
+        parentStepId: "orphan_parent",
+        subagentId: "sub_x",
+        subagentTitle: "独立子代理",
+        stepId: "s1",
+        status: "running",
+        title: "步骤1"
+      }),
+      formatSseFrame("subagent_step", {
+        seq: 3,
+        parentStepId: "orphan_parent",
+        subagentId: "sub_x",
+        subagentTitle: "独立子代理",
+        stepId: "s1",
+        status: "ok",
+        title: "步骤1"
+      }),
+      formatSseFrame("evidence_table", {
+        seq: 4,
+        tableId: "t1",
+        title: "表1",
+        columns: ["a"],
+        rows: [[1]],
+        totalRows: 1
+      }),
+      formatSseFrame("evidence_table", {
+        seq: 5,
+        tableId: "t1",
+        title: "表1-更新",
+        columns: ["a"],
+        rows: [[2]],
+        totalRows: 1
+      }),
+      formatSseFrame("async_task_created", {
+        seq: 6,
+        taskUid: "tsk_a",
+        taskType: "report",
+        title: "报告",
+        status: "queued"
+      }),
+      formatSseFrame("async_task_updated", {
+        seq: 7,
+        taskUid: "tsk_a",
+        status: "succeeded",
+        progressPct: 100
+      }),
+      formatSseFrame("done", { seq: 8, finishReason: "cancelled", usage: {} })
+    ].join("");
+
+    const encoder = new TextEncoder();
+    const client = new AgentClient({
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith("/conversations/c_stream/active-run")) {
+          return Response.json({ activeRunId: "r_stream" });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(encoder.encode(sse));
+              c.close();
+            }
+          }),
+          { status: 200 }
+        );
+      }
+    });
+
+    const ctrl = new TurnController();
+    await ctrl.runStream(client, "r_stream");
+    expect(ctrl.getState().status).toBe("cancelled");
+    expect(ctrl.getState().tasks["tsk_a"]?.status).toBe("succeeded");
+    expect(ctrl.getState().evidenceTables[0]?.title).toBe("表1-更新");
+    expect(ctrl.getState().steps[0]?.subagentSteps[0]?.status).toBe("ok");
+
+    ctrl.reset();
+    await ctrl.resumeIfActive(client, "c_stream");
+    expect(ctrl.getState().status).toBe("cancelled");
+
+    const refused = reduceTurnFrame(
+      createInitialTurnState(),
+      makeFrame("done", { seq: 1, finishReason: "refused", usage: {} })
+    );
+    expect(refused.status).toBe("refused");
+
+    // TaskBoardController subscribe、直接收到 async_task_updated 及 cancelTask=false 分支
+    const board2 = new TaskBoardController();
+    const counts: number[] = [];
+    const unsubBoard = board2.subscribe((s) => counts.push(s.activeCount));
+    board2.applyFrame(
+      makeFrame("async_task_updated", {
+        seq: 1,
+        taskUid: "orphan_task",
+        status: "running",
+        stage: "running",
+        progressPct: 30
+      })
+    );
+    board2.applyFrame(
+      makeFrame("async_task_updated", {
+        seq: 2,
+        taskUid: "orphan_task",
+        status: "failed",
+        errorMessage: "boom"
+      })
+    );
+    const noopClient = new AgentClient({ fetchImpl: async () => Response.json({ cancelled: false }) });
+    expect(await board2.cancelTask(noopClient, "orphan_task")).toBe(false);
+    unsubBoard();
+    expect(counts).toEqual([0, 1, 0]);
+
+    // 重复 step_start 与无 thinking 直接 content_delta + done
+    let s2 = createInitialTurnState();
+    s2 = reduceTurnFrame(s2, makeFrame("step_start", { seq: 1, stepId: "dup", toolName: "t", title: "初" }));
+    s2 = reduceTurnFrame(s2, makeFrame("step_start", { seq: 2, stepId: "dup", toolName: "t", title: "改" }));
+    s2 = reduceTurnFrame(s2, makeFrame("step_end", { seq: 3, stepId: "unseen", status: "cached", latencyMs: 5 }));
+    s2 = reduceTurnFrame(s2, makeFrame("content_delta", { seq: 4, delta: "纯正文" }));
+    s2 = reduceTurnFrame(s2, makeFrame("done", { seq: 5, finishReason: "stop", usage: {} }));
+    expect(s2.steps).toHaveLength(2);
+    expect(s2.steps[0]?.title).toBe("改");
+    expect(s2.steps[1]?.status).toBe("cached");
+  });
+});

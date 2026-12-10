@@ -1,0 +1,259 @@
+import { formatSseFrame, type SseEventFrame } from "@tidaltolabs/agent-protocol";
+import { describe, expect, it } from "vitest";
+import {
+  AgentClient,
+  AgentClientError,
+  MemorySeqCheckpointStore,
+  SessionStorageSeqStore,
+  readSseStream
+} from "../packages/agent-client/src/index.js";
+
+function chunkBytes(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) {
+        controller.enqueue(encoder.encode(c));
+      }
+      controller.close();
+    }
+  });
+}
+
+describe("AgentClient 与 SSE 增量读取/断点续流", () => {
+  it("支持跨 Chunk 拆分 UTF-8 字节与心跳注释过滤", async () => {
+    const f1 = formatSseFrame("run_started", { seq: 1, runId: "r1", conversationUid: "c1", mode: "default" });
+    const f2 = formatSseFrame("content_delta", { seq: 2, delta: "你好，中文续流！" });
+    const full = `: heartbeat\n\n${f1}${f2}`.replace(/\n/g, "\r\n");
+
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(full);
+    // 故意在多字节 UTF-8 中间切一刀验证 TextDecoder(stream: true)
+    const splitAt = Math.floor(bytes.length * 0.6);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, splitAt));
+        controller.enqueue(bytes.subarray(splitAt));
+        controller.close();
+      }
+    });
+
+    const frames: SseEventFrame[] = [];
+    for await (const frame of readSseStream(stream)) {
+      frames.push(frame);
+    }
+    expect(frames.map((f) => [f.event, f.seq])).toEqual([
+      ["run_started", 1],
+      ["content_delta", 2]
+    ]);
+    expect((frames[1]?.payload as { delta: string }).delta).toBe("你好，中文续流！");
+  });
+
+  it("流未结束断开时自动携带最新 afterSeq 退避重连且不吐出重复帧", async () => {
+    const allFrames = [
+      formatSseFrame("run_started", { seq: 1, runId: "r_drop", conversationUid: "c_drop", mode: "default" }),
+      formatSseFrame("content_delta", { seq: 2, delta: "前半段" }),
+      formatSseFrame("content_delta", { seq: 3, delta: "后半段" }),
+      formatSseFrame("done", { seq: 4, finishReason: "stop", usage: { totalTokens: 20 } })
+    ];
+
+    const requestedUrls: string[] = [];
+    let callCount = 0;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      callCount += 1;
+
+      if (callCount === 1) {
+        // 首次只发前两帧即提前 EOF 模拟断网
+        return new Response(chunkBytes([allFrames[0]!, allFrames[1]!]), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" }
+        });
+      }
+      // 重连时服务器可能从 seq 2 多吐了一帧以模拟回放边界，客户端应严格按 cursor 去重
+      return new Response(chunkBytes([allFrames[1]!, allFrames[2]!, allFrames[3]!]), {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" }
+      });
+    };
+
+    const reconnects: number[] = [];
+    const received: SseEventFrame[] = [];
+    const ckpt = new MemorySeqCheckpointStore();
+
+    const client = new AgentClient({
+      baseUrl: "https://api.example.com",
+      fetchImpl: mockFetch,
+      seqStore: ckpt,
+      maxRetries: 3,
+      initialBackoffMs: 1,
+      getHeaders: () => ({ Authorization: "Bearer tok" })
+    });
+
+    const finalSeq = await client.streamRun("r_drop", {
+      conversationUid: "c_drop",
+      onFrame: (f) => received.push(f),
+      onReconnect: (ev) => reconnects.push(ev.afterSeq)
+    });
+
+    expect(finalSeq).toBe(4);
+    expect(requestedUrls[0]).toBe("https://api.example.com/runs/r_drop/stream?afterSeq=0");
+    expect(requestedUrls[1]).toBe("https://api.example.com/runs/r_drop/stream?afterSeq=2");
+    expect(reconnects).toEqual([2]);
+    expect(received.map((f) => f.seq)).toEqual([1, 2, 3, 4]);
+    // 终态后 checkpoint 自动清理
+    expect(ckpt.getRunCheckpoint("r_drop")).toBeNull();
+  });
+
+  it("支持 startTurn、getActiveRun、F5 页面刷新 resumeConversation 及任务接口", async () => {
+    const map = new Map<string, string>();
+    const domMockStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k)
+    };
+    const store = new SessionStorageSeqStore("demo:", domMockStorage);
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/runs") && init?.method === "POST") {
+        return Response.json({ conversationUid: "c_f5", runId: "r_f5" });
+      }
+      if (url.endsWith("/conversations/c_f5/active-run")) {
+        return Response.json({ activeRunId: "r_f5", lastSeq: 3 });
+      }
+      if (url.includes("/runs/r_f5/stream?afterSeq=2")) {
+        return new Response(
+          chunkBytes([formatSseFrame("done", { seq: 3, finishReason: "stop", usage: {} })]),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith("/tasks?conversationUid=c_f5")) {
+        return Response.json([
+          { taskUid: "t1", taskType: "deep_report", title: "日报", status: "running", progressPct: 50 }
+        ]);
+      }
+      if (url.endsWith("/tasks/t1/cancel")) {
+        return Response.json({ cancelled: true });
+      }
+      if (url.endsWith("/runs/r_f5/cancel")) {
+        return Response.json({ cancelled: false });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const client = new AgentClient({ fetchImpl: mockFetch, seqStore: store });
+    const started = await client.startTurn({ message: "你好" });
+    expect(started.runId).toBe("r_f5");
+
+    // 模拟刷新前已消费到 seq=2
+    store.saveRunCheckpoint({ conversationUid: "c_f5", runId: "r_f5", lastSeq: 2, updatedAt: Date.now() });
+
+    const resumedFrames: SseEventFrame[] = [];
+    const resumedId = await client.resumeConversation("c_f5", {
+      onFrame: (f) => resumedFrames.push(f)
+    });
+    expect(resumedId).toBe("r_f5");
+    expect(resumedFrames.map((f) => f.event)).toEqual(["done"]);
+
+    const tasks = await client.listTasks({ conversationUid: "c_f5" });
+    expect(tasks).toHaveLength(1);
+    expect((await client.cancelTask("t1")).cancelled).toBe(true);
+    expect((await client.cancelRun("r_f5")).cancelled).toBe(false);
+    expect(client.getArtifactUrl("art_1")).toBe("/artifacts/art_1");
+  });
+
+  it("非可重试 4xx HTTP 错误立即抛出 AgentClientError", async () => {
+    const client = new AgentClient({
+      fetchImpl: async () => new Response("forbidden", { status: 403 }),
+      initialBackoffMs: 1
+    });
+    await expect(client.streamRun("r_403")).rejects.toBeInstanceOf(AgentClientError);
+  });
+
+  it("覆盖 Checkpoint 清理、无 DOM 回退、5xx 重试耗尽、无活跃 run 与非法帧拦截", async () => {
+    // MemorySeqCheckpointStore 清理分支
+    const mem = new MemorySeqCheckpointStore();
+    mem.saveRunCheckpoint({ conversationUid: "c_m", runId: "r_m", lastSeq: 3, updatedAt: 1 });
+    expect(mem.getConversationRun("c_m")?.runId).toBe("r_m");
+    mem.clearRunCheckpoint("r_m");
+    expect(mem.getConversationRun("c_m")).toBeNull();
+    mem.saveRunCheckpoint({ conversationUid: "c_m2", runId: "r_m2", lastSeq: 1, updatedAt: 1 });
+    mem.clearConversationRun("c_m2");
+    expect(mem.getRunCheckpoint("r_m2")).toBeNull();
+
+    // SessionStorageSeqStore null 回退与异常 storage 兜底
+    const ssFallback = new SessionStorageSeqStore("fb:", null);
+    ssFallback.saveRunCheckpoint({ conversationUid: "c_fb", runId: "r_fb", lastSeq: 5, updatedAt: 1 });
+    expect(ssFallback.getConversationRun("c_fb")?.lastSeq).toBe(5);
+    ssFallback.clearRunCheckpoint("r_fb");
+    ssFallback.saveRunCheckpoint({ conversationUid: "c_fb2", runId: "r_fb2", lastSeq: 2, updatedAt: 1 });
+    ssFallback.clearConversationRun("c_fb2");
+    expect(ssFallback.getRunCheckpoint("r_fb2")).toBeNull();
+
+    const badStorage = {
+      getItem: () => {
+        throw new Error("quota");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+      removeItem: () => {
+        throw new Error("quota");
+      }
+    };
+    const ssSafe = new SessionStorageSeqStore("err:", badStorage);
+    ssSafe.saveRunCheckpoint({ conversationUid: "c_e", runId: "r_e", lastSeq: 1, updatedAt: 1 });
+    expect(ssSafe.getConversationRun("c_e")).toBeNull();
+    ssSafe.clearRunCheckpoint("r_e");
+    ssSafe.clearConversationRun("c_e");
+
+    // 无活跃 run 时 resumeConversation 返回 null 并清理旧 checkpoint
+    const mem2 = new MemorySeqCheckpointStore();
+    mem2.saveRunCheckpoint({ conversationUid: "c_idle", runId: "r_old", lastSeq: 2, updatedAt: 1 });
+    const clientIdle = new AgentClient({
+      seqStore: mem2,
+      fetchImpl: async () => Response.json({ activeRunId: null })
+    });
+    expect(await clientIdle.resumeConversation("c_idle")).toBeNull();
+    expect(mem2.getConversationRun("c_idle")).toBeNull();
+
+    // 503 重试耗尽抛出 AgentClientError
+    let tries = 0;
+    const client503 = new AgentClient({
+      maxRetries: 1,
+      initialBackoffMs: 1,
+      fetchImpl: async () => {
+        tries += 1;
+        return new Response("unavailable", { status: 503 });
+      }
+    });
+    await expect(client503.streamRun("r_503")).rejects.toBeInstanceOf(AgentClientError);
+    expect(tries).toBe(2);
+
+    // 非法 SSE 帧触发 SSE_FRAME_INVALID
+    const badStream = chunkBytes(["event: unknown_evt\ndata: {\"seq\":1}\n\n"]);
+    const iter = readSseStream(badStream);
+    await expect(iter.next()).rejects.toBeInstanceOf(AgentClientError);
+
+    // 尾部不带双换行闭包的帧也能正常刷新产出
+    const tailStream = chunkBytes([
+      `event: done\ndata: ${JSON.stringify({ seq: 1, finishReason: "stop", usage: {} })}`
+    ]);
+    const tailFrames: SseEventFrame[] = [];
+    for await (const f of readSseStream(tailStream)) {
+      tailFrames.push(f);
+    }
+    expect(tailFrames[0]?.event).toBe("done");
+
+    // AbortSignal 中止后正常退出流
+    const ac = new AbortController();
+    ac.abort();
+    const clientAbort = new AgentClient({
+      fetchImpl: async () => new Response(chunkBytes([]), { status: 200 })
+    });
+    expect(await clientAbort.streamRun("r_abort", { signal: ac.signal })).toBe(0);
+  });
+});

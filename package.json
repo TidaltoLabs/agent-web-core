@@ -1,0 +1,23 @@
+{
+  "name": "tidaltolabs-agent-web-core-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.5.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm --filter @tidaltolabs/agent-client run build && pnpm --filter @tidaltolabs/agent-state run build",
+    "typecheck": "pnpm --filter @tidaltolabs/agent-client run typecheck && pnpm --filter @tidaltolabs/agent-state run typecheck",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "check": "pnpm run build && pnpm run typecheck && pnpm run test:coverage"
+  },
+  "devDependencies": {
+    "@tidaltolabs/agent-protocol": "^0.1.0",
+    "@types/node": "^22.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.10"
+  }
+}

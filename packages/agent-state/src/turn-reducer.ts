@@ -1,0 +1,425 @@
+import {
+  extractChartPlaceholders,
+  stripDanglingChartPlaceholders,
+  type AsyncTaskCreatedPayload,
+  type AsyncTaskRecord,
+  type AsyncTaskUpdatedPayload,
+  type ChartArtifactPayload,
+  type ContentDeltaPayload,
+  type DonePayload,
+  type ErrorPayload,
+  type EvidenceTablePayload,
+  type HitlRequestEventPayload,
+  type HitlRequestPayload,
+  type RunStartedPayload,
+  type SseEventFrame,
+  type StepEndPayload,
+  type StepStartPayload,
+  type SubagentStepPayload,
+  type ThinkingDeltaPayload
+} from "@tidaltolabs/agent-protocol";
+
+export type TurnPhaseStatus =
+  | "idle"
+  | "streaming"
+  | "awaiting_hitl"
+  | "completed"
+  | "cancelled"
+  | "refused"
+  | "error";
+
+export interface SubagentStepView {
+  stepId: string;
+  subagentId: string;
+  subagentTitle: string;
+  title: string;
+  status: "running" | "ok" | "error" | "cached" | "blocked";
+  summary?: string | null;
+}
+
+export interface StepCardView {
+  stepId: string;
+  toolName: string;
+  title: string;
+  stage?: string | null;
+  status: "running" | "ok" | "error" | "cached" | "blocked";
+  latencyMs?: number;
+  summary?: string | null;
+  errorCode?: string | null;
+  expanded: boolean;
+  subagentSteps: SubagentStepView[];
+}
+
+export interface ThinkingView {
+  text: string;
+  collapsed: boolean;
+  autoCollapsed: boolean;
+}
+
+export interface ChartArtifactView {
+  chartId: string;
+  chartType: string;
+  title: string;
+  option: Record<string, unknown>;
+  diagramCode?: string | null;
+}
+
+export interface EvidenceTableView {
+  tableId: string;
+  title: string;
+  columns: string[];
+  rows: unknown[][];
+  totalRows: number;
+  truncated: boolean;
+  exportTicket?: string | null;
+}
+
+export interface TurnErrorView {
+  errorCode: string;
+  message: string;
+  retryable: boolean;
+}
+
+export interface TurnViewState {
+  runId: string | null;
+  conversationUid: string | null;
+  mode: string | null;
+  resumedFromSeq: number | null;
+  lastSeq: number;
+  status: TurnPhaseStatus;
+  finishReason: DonePayload["finishReason"] | null;
+  thinking: ThinkingView;
+  steps: StepCardView[];
+  content: string;
+  cleanContent: string;
+  chartPlaceholders: string[];
+  chartsById: Record<string, ChartArtifactView>;
+  evidenceTables: EvidenceTableView[];
+  pendingHitl: HitlRequestPayload | null;
+  tasks: Record<string, AsyncTaskRecord>;
+  usage: Record<string, unknown>;
+  telemetry: Record<string, unknown> | null;
+  error: TurnErrorView | null;
+}
+
+/**
+ * 构造初始空单轮对话视图状态。
+ */
+export function createInitialTurnState(): TurnViewState {
+  return {
+    runId: null,
+    conversationUid: null,
+    mode: null,
+    resumedFromSeq: null,
+    lastSeq: 0,
+    status: "idle",
+    finishReason: null,
+    thinking: {
+      text: "",
+      collapsed: false,
+      autoCollapsed: false
+    },
+    steps: [],
+    content: "",
+    cleanContent: "",
+    chartPlaceholders: [],
+    chartsById: {},
+    evidenceTables: [],
+    pendingHitl: null,
+    tasks: {},
+    usage: {},
+    telemetry: null,
+    error: null
+  };
+}
+
+/**
+ * 纯函数归约器：将单个强类型 SSE v1 事件帧合并到不可变 TurnViewState 中。
+ * 若帧序号不大于 lastSeq（且 lastSeq > 0），将安全幂等跳过。
+ */
+export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): TurnViewState {
+  if (frame.seq <= state.lastSeq && state.lastSeq > 0) {
+    return state;
+  }
+
+  const nextBase: TurnViewState = {
+    ...state,
+    lastSeq: frame.seq
+  };
+
+  switch (frame.event) {
+    case "run_started": {
+      const p = frame.payload as RunStartedPayload;
+      return {
+        ...nextBase,
+        runId: p.runId,
+        conversationUid: p.conversationUid,
+        mode: p.mode,
+        resumedFromSeq: p.resumedFromSeq ?? null,
+        status: "streaming",
+        error: null
+      };
+    }
+
+    case "thinking_delta": {
+      const p = frame.payload as ThinkingDeltaPayload;
+      return {
+        ...nextBase,
+        status: state.status === "idle" ? "streaming" : state.status,
+        thinking: {
+          text: state.thinking.text + p.delta,
+          // 流式思考阶段默认保持展开，除非用户或前置逻辑已经明确折叠
+          collapsed: state.thinking.autoCollapsed ? state.thinking.collapsed : false,
+          autoCollapsed: state.thinking.autoCollapsed
+        }
+      };
+    }
+
+    case "content_delta": {
+      const p = frame.payload as ContentDeltaPayload;
+      const content = state.content + p.delta;
+      // 收到正文首个增量字符时自动收起思考面板（仅首次触发，尊重后续用户手动切换）
+      const shouldAutoCollapse = state.thinking.text.length > 0 && !state.thinking.autoCollapsed;
+      return {
+        ...nextBase,
+        status: state.status === "idle" ? "streaming" : state.status,
+        content,
+        cleanContent: content,
+        chartPlaceholders: extractChartPlaceholders(content),
+        thinking: shouldAutoCollapse
+          ? {
+              ...state.thinking,
+              collapsed: true,
+              autoCollapsed: true
+            }
+          : state.thinking
+      };
+    }
+
+    case "step_start": {
+      const p = frame.payload as StepStartPayload;
+      const existsIdx = state.steps.findIndex((s) => s.stepId === p.stepId);
+      const card: StepCardView = {
+        stepId: p.stepId,
+        toolName: p.toolName,
+        title: p.title,
+        stage: p.stage ?? null,
+        status: "running",
+        expanded: false,
+        subagentSteps: []
+      };
+      const steps =
+        existsIdx === -1
+          ? [...state.steps, card]
+          : state.steps.map((s, idx) => (idx === existsIdx ? { ...s, ...card, subagentSteps: s.subagentSteps } : s));
+      return { ...nextBase, steps };
+    }
+
+    case "step_end": {
+      const p = frame.payload as StepEndPayload;
+      const exists = state.steps.some((s) => s.stepId === p.stepId);
+      const steps = exists
+        ? state.steps.map((s) =>
+            s.stepId === p.stepId
+              ? {
+                  ...s,
+                  status: p.status,
+                  latencyMs: p.latencyMs,
+                  summary: p.summary ?? s.summary ?? null,
+                  errorCode: p.errorCode ?? null
+                }
+              : s
+          )
+        : [
+            ...state.steps,
+            {
+              stepId: p.stepId,
+              toolName: p.stepId,
+              title: p.stepId,
+              status: p.status,
+              latencyMs: p.latencyMs,
+              summary: p.summary ?? null,
+              errorCode: p.errorCode ?? null,
+              expanded: false,
+              subagentSteps: []
+            }
+          ];
+      return { ...nextBase, steps };
+    }
+
+    case "subagent_step": {
+      const p = frame.payload as SubagentStepPayload;
+      const subItem: SubagentStepView = {
+        stepId: p.stepId,
+        subagentId: p.subagentId,
+        subagentTitle: p.subagentTitle,
+        title: p.title,
+        status: p.status,
+        summary: p.summary ?? null
+      };
+      const parentExists = state.steps.some((s) => s.stepId === p.parentStepId);
+      const steps = parentExists
+        ? state.steps.map((s) => {
+            if (s.stepId !== p.parentStepId) return s;
+            const subIdx = s.subagentSteps.findIndex((sub) => sub.stepId === p.stepId);
+            const nextSubs =
+              subIdx === -1
+                ? [...s.subagentSteps, subItem]
+                : s.subagentSteps.map((sub, i) => (i === subIdx ? subItem : sub));
+            return {
+              ...s,
+              // 有子代理执行时自动展开父步骤卡片方便观测进度
+              expanded: true,
+              subagentSteps: nextSubs
+            };
+          })
+        : [
+            ...state.steps,
+            {
+              stepId: p.parentStepId,
+              toolName: "subagent",
+              title: p.subagentTitle,
+              status: "running" as const,
+              expanded: true,
+              subagentSteps: [subItem]
+            }
+          ];
+      return { ...nextBase, steps };
+    }
+
+    case "chart": {
+      const p = frame.payload as ChartArtifactPayload;
+      return {
+        ...nextBase,
+        chartsById: {
+          ...state.chartsById,
+          [p.chartId]: {
+            chartId: p.chartId,
+            chartType: p.chartType,
+            title: p.title,
+            option: p.option,
+            diagramCode: p.diagramCode ?? null
+          }
+        }
+      };
+    }
+
+    case "evidence_table": {
+      const p = frame.payload as EvidenceTablePayload;
+      const view: EvidenceTableView = {
+        tableId: p.tableId,
+        title: p.title,
+        columns: p.columns,
+        rows: p.rows,
+        totalRows: p.totalRows,
+        truncated: p.truncated ?? false,
+        exportTicket: p.exportTicket ?? null
+      };
+      const existsIdx = state.evidenceTables.findIndex((t) => t.tableId === p.tableId);
+      const evidenceTables =
+        existsIdx === -1
+          ? [...state.evidenceTables, view]
+          : state.evidenceTables.map((t, i) => (i === existsIdx ? view : t));
+      return { ...nextBase, evidenceTables };
+    }
+
+    case "hitl_request": {
+      const p = frame.payload as HitlRequestEventPayload;
+      return {
+        ...nextBase,
+        status: "awaiting_hitl",
+        pendingHitl: {
+          requestId: p.requestId,
+          kind: p.kind,
+          prompt: p.prompt,
+          options: p.options,
+          metadata: p.metadata
+        }
+      };
+    }
+
+    case "async_task_created": {
+      const p = frame.payload as AsyncTaskCreatedPayload;
+      const rec: AsyncTaskRecord = {
+        taskUid: p.taskUid,
+        taskType: p.taskType,
+        title: p.title,
+        status: p.status,
+        progressPct: 0,
+        conversationUid: state.conversationUid,
+        summaryPayload: p.summaryPayload
+      };
+      return {
+        ...nextBase,
+        tasks: {
+          ...state.tasks,
+          [p.taskUid]: rec
+        }
+      };
+    }
+
+    case "async_task_updated": {
+      const p = frame.payload as AsyncTaskUpdatedPayload;
+      const prev = state.tasks[p.taskUid];
+      const nextRec: AsyncTaskRecord = {
+        taskUid: p.taskUid,
+        taskType: prev?.taskType ?? "async_job",
+        title: prev?.title ?? p.taskUid,
+        status: p.status,
+        stage: p.stage ?? prev?.stage ?? null,
+        progressPct: p.progressPct ?? prev?.progressPct ?? (p.status === "succeeded" ? 100 : 0),
+        conversationUid: prev?.conversationUid ?? state.conversationUid,
+        artifact: p.artifact ?? prev?.artifact ?? null,
+        summaryPayload: prev?.summaryPayload,
+        errorMessage: p.errorMessage ?? prev?.errorMessage ?? null
+      };
+      return {
+        ...nextBase,
+        tasks: {
+          ...state.tasks,
+          [p.taskUid]: nextRec
+        }
+      };
+    }
+
+    case "done": {
+      const p = frame.payload as DonePayload;
+      const knownIds = Object.keys(state.chartsById);
+      const cleaned = stripDanglingChartPlaceholders(state.content, knownIds);
+      let nextStatus: TurnPhaseStatus = "completed";
+      if (p.finishReason === "cancelled") {
+        nextStatus = "cancelled";
+      } else if (p.finishReason === "hitl_paused") {
+        nextStatus = "awaiting_hitl";
+      } else if (p.finishReason === "refused") {
+        nextStatus = "refused";
+      }
+      return {
+        ...nextBase,
+        status: nextStatus,
+        finishReason: p.finishReason,
+        cleanContent: cleaned,
+        chartPlaceholders: extractChartPlaceholders(cleaned),
+        usage: p.usage,
+        telemetry: p.telemetry ?? state.telemetry,
+        thinking:
+          state.thinking.text.length > 0 && !state.thinking.autoCollapsed
+            ? { ...state.thinking, collapsed: true, autoCollapsed: true }
+            : state.thinking
+      };
+    }
+
+    case "error": {
+      const p = frame.payload as ErrorPayload;
+      return {
+        ...nextBase,
+        status: "error",
+        error: {
+          errorCode: p.errorCode,
+          message: p.message,
+          retryable: p.retryable
+        }
+      };
+    }
+  }
+}

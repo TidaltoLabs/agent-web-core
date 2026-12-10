@@ -1,0 +1,54 @@
+{
+  "name": "@tidaltolabs/agent-state",
+  "version": "0.1.0",
+  "description": "零 UI 框架依赖的 TurnViewModel 13 类事件归约器、卡片折叠控制器与异步任务看板状态机",
+  "license": "Apache-2.0",
+  "author": "TidaltoLabs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TidaltoLabs/agent-web-core.git",
+    "directory": "packages/agent-state"
+  },
+  "homepage": "https://github.com/TidaltoLabs/agent-web-core#readme",
+  "bugs": {
+    "url": "https://github.com/TidaltoLabs/agent-web-core/issues"
+  },
+  "keywords": [
+    "agent",
+    "state-machine",
+    "turn-reducer",
+    "headless",
+    "tidaltolabs"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "node -e \"const fs=require('node:fs'),cp=require('node:child_process');if(fs.existsSync('../agent-client/tsconfig.json')&&!fs.existsSync('../agent-client/dist/index.d.ts'))cp.execSync('npx tsc -p ../agent-client/tsconfig.json',{stdio:'inherit'})\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
+  },
+  "dependencies": {
+    "@tidaltolabs/agent-client": "workspace:^",
+    "@tidaltolabs/agent-protocol": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3"
+  }
+}
