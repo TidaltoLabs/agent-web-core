@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@tidaltolabs/agent-protocol': git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
+  '@tidaltolabs/agent-protocol': github:TidaltoLabs/agent-protocol#path:ts
 
 importers:
 
@@ -30,8 +30,8 @@ importers:
   packages/agent-client:
     dependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/8505aef0e2f177b650803e5bf19ef1a40118b3a4#path:ts
+        specifier: github:TidaltoLabs/agent-protocol#path:ts
+        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -46,8 +46,8 @@ importers:
         specifier: workspace:^
         version: link:../agent-client
       '@tidaltolabs/agent-protocol':
-        specifier: git+https://github.com/TidaltoLabs/agent-protocol.git#path:ts
-        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/8505aef0e2f177b650803e5bf19ef1a40118b3a4#path:ts
+        specifier: github:TidaltoLabs/agent-protocol#path:ts
+        version: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -199,8 +199,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/8505aef0e2f177b650803e5bf19ef1a40118b3a4#path:ts':
-    resolution: {gitHosted: true, integrity: sha512-xX9OcPzT9JJVL+IMOu/e5A9yxPw/JBE6WTBt2BdnZ62zMo+ofAenVjjVaU+g5k7YdcWbI25oev9CNugKsvjfug==, tarball: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/8505aef0e2f177b650803e5bf19ef1a40118b3a4}
+  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts':
+    resolution: {gitHosted: true, integrity: sha512-e9jbO6Jfzcc6uPd8NdWdnpaFZVB26IvmhAEW/kauM7zq1UjUBwrQxIaww9QbyTVB0FxK3GzBzy4GsJ1MNy1Bbg==, tarball: https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760}
     version: 0.1.0
     engines: {node: '>=22'}
 
@@ -657,7 +657,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/8505aef0e2f177b650803e5bf19ef1a40118b3a4#path:ts': {}
+  '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/96b996fd5d8a3c82420688dddd88297c362ec760#path:ts': {}
 
   '@tidaltolabs/agent-protocol@https://codeload.github.com/TidaltoLabs/agent-protocol/tar.gz/eca2ada1bd676b365b686b446c8e6acab5cf3a9d#path:ts': {}
 
