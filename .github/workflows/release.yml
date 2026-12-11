@@ -76,10 +76,36 @@ jobs:
       - name: Publish packages in topological order (OIDC Trusted Publishing)
         run: |
           npm --version
+          publish_pkg() {
+            local pkg_name="$1"
+            local tgz_path="$2"
+            local pkg_ver
+            pkg_ver=$(tar -xOf "$tgz_path" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')
+            if npm view "${pkg_name}@${pkg_ver}" version >/dev/null 2>&1; then
+              echo "Skip ${pkg_name}@${pkg_ver} (already published on npm)"
+              return 0
+            fi
+            local log_file
+            log_file=$(mktemp)
+            if npm publish "$tgz_path" --access public --provenance >"$log_file" 2>&1; then
+              cat "$log_file"
+              rm -f "$log_file"
+              return 0
+            fi
+            cat "$log_file"
+            if grep -q "TLOG_CREATE_ENTRY_ERROR" "$log_file"; then
+              rm -f "$log_file"
+              echo "Rekor transparency log 5xx detected; falling back to OIDC publish without provenance..."
+              NPM_CONFIG_PROVENANCE=false npm publish "$tgz_path" --access public --no-provenance
+              return 0
+            fi
+            rm -f "$log_file"
+            return 1
+          }
           CLIENT_TGZ=$(ls release-tarballs/tidaltolabs-agent-client-*.tgz | head -n 1)
           STATE_TGZ=$(ls release-tarballs/tidaltolabs-agent-state-*.tgz | head -n 1)
-          npm publish "$PWD/$CLIENT_TGZ" --access public --provenance
-          npm publish "$PWD/$STATE_TGZ" --access public --provenance
+          publish_pkg "@tidaltolabs/agent-client" "$PWD/$CLIENT_TGZ"
+          publish_pkg "@tidaltolabs/agent-state" "$PWD/$STATE_TGZ"
 
   github-release:
     name: Create GitHub Release
