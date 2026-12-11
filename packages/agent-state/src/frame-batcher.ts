@@ -1,0 +1,86 @@
+import type { SseEventFrame } from "@tidaltolabs/agent-protocol";
+
+export interface FrameBatcherOptions {
+  /** 判断哪些高频率帧允许延迟合帧（默认仅合并 thinking_delta 与 content_delta）。 */
+  isBatchableFrame?: (frame: SseEventFrame) => boolean;
+  /** 可选自定义调度函数（默认浏览器优先使用 requestAnimationFrame，非浏览器环境回退 16ms setTimeout）。 */
+  scheduleFrame?: (flushCallback: () => void) => () => void;
+}
+
+export interface FrameBatcher<T = SseEventFrame> {
+  push: (frame: T) => void;
+  flush: () => void;
+  cancel: () => void;
+}
+
+const DEFAULT_BATCHABLE_EVENTS = new Set(["thinking_delta", "content_delta"]);
+
+function defaultSchedule(cb: () => void): () => void {
+  const raf = (globalThis as { requestAnimationFrame?: (fn: () => void) => number }).requestAnimationFrame;
+  const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
+  if (typeof raf === "function") {
+    const id = raf(cb);
+    return () => {
+      if (typeof caf === "function") {
+        caf(id);
+      }
+    };
+  }
+  const timer = setTimeout(cb, 16);
+  return () => clearTimeout(timer);
+}
+
+/**
+ * 为高频 SSE 流式增量帧提供 RAF 合帧调度，减少 UI 高频重排与 Markdown 重复编译开销；
+ * 遇到步骤状态、证据、终态等非合帧事件时先自动 flush 已积压增量再同步派发，保证严格有序。
+ */
+export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
+  onFlush: (frames: T[]) => void,
+  options: FrameBatcherOptions = {}
+): FrameBatcher<T> {
+  const isBatchable =
+    options.isBatchableFrame ??
+    ((frame: unknown) => DEFAULT_BATCHABLE_EVENTS.has((frame as { event: string }).event));
+  const schedule = options.scheduleFrame ?? defaultSchedule;
+
+  let pending: T[] = [];
+  let cancelScheduled: (() => void) | null = null;
+
+  const cancel = () => {
+    if (cancelScheduled !== null) {
+      cancelScheduled();
+      cancelScheduled = null;
+    }
+    pending = [];
+  };
+
+  const flush = () => {
+    if (cancelScheduled !== null) {
+      cancelScheduled();
+      cancelScheduled = null;
+    }
+    if (pending.length === 0) {
+      return;
+    }
+    const batch = pending;
+    pending = [];
+    onFlush(batch);
+  };
+
+  const push = (frame: T) => {
+    if (!isBatchable(frame as unknown as SseEventFrame)) {
+      flush();
+      onFlush([frame]);
+      return;
+    }
+    pending.push(frame);
+    if (cancelScheduled === null) {
+      cancelScheduled = schedule(() => {
+        cancelScheduled = null;
+        flush();
+      });
+    }
+  };
+
+  return { push, flush, cancel };
+}

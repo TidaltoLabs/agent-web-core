@@ -5,6 +5,8 @@ import {
   AgentClientError,
   MemorySeqCheckpointStore,
   SessionStorageSeqStore,
+  SseStreamInterruptedError,
+  drainSseBuffer,
   readSseStream
 } from "../packages/agent-client/src/index.js";
 
@@ -255,5 +257,93 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
       fetchImpl: async () => new Response(chunkBytes([]), { status: 200 })
     });
     expect(await clientAbort.streamRun("r_abort", { signal: ac.signal })).toBe(0);
+  });
+
+  it("支持 streamDirect、401 续期重放、HTTP 200 业务信封错误、drainSseBuffer 及断流自动续流", async () => {
+    const f1 = formatSseFrame("run_started", { seq: 1, runId: "r_dir", conversationUid: "c_dir", mode: "data" });
+    const f2 = formatSseFrame("content_delta", { seq: 2, delta: "直连内容" });
+    const f3 = formatSseFrame("done", { seq: 3, finishReason: "stop", usage: {} });
+
+    const { frames: drained, rest } = drainSseBuffer(`: ping\r\n\r\n${f1}event: content_delta`);
+    expect(drained).toHaveLength(1);
+    expect(drained[0]?.event).toBe("run_started");
+    expect(rest).toBe("event: content_delta");
+
+    // 1. 401 自动刷新后重放 + 断流 autoResumeOnDisconnect 自动无缝接续 GET /runs/r_dir/stream
+    let token = "expired";
+    let refreshed = 0;
+    const seenUrls: string[] = [];
+    let directAttempts = 0;
+    const client = new AgentClient({
+      baseUrl: "https://api.example.com",
+      getHeaders: () => ({ Authorization: `Bearer ${token}` }),
+      onUnauthorized: async () => {
+        refreshed += 1;
+        token = "fresh";
+      },
+      initialBackoffMs: 1,
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        seenUrls.push(url);
+        const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        if (authHeader === "Bearer expired") {
+          return new Response("unauthorized", { status: 401 });
+        }
+        if (url.endsWith("/chat/stream")) {
+          directAttempts += 1;
+          return new Response(chunkBytes([f1, f2]), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" }
+          });
+        }
+        if (url.includes("/runs/r_dir/stream?afterSeq=2")) {
+          return new Response(chunkBytes([f3]), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" }
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }
+    });
+
+    const received: SseEventFrame[] = [];
+    const lastSeq = await client.streamDirect(
+      "/chat/stream",
+      { method: "POST", body: "{}" },
+      {
+        autoResumeOnDisconnect: true,
+        onFrame: (f) => received.push(f)
+      }
+    );
+    expect(refreshed).toBe(1);
+    expect(directAttempts).toBe(1);
+    expect(lastSeq).toBe(3);
+    expect(received.map((f) => f.seq)).toEqual([1, 2, 3]);
+    expect(seenUrls.some((u) => u.includes("/runs/r_dir/stream?afterSeq=2"))).toBe(true);
+
+    // 2. autoResumeOnDisconnect=false 时抛出携带断点信息的高保真 SseStreamInterruptedError
+    await expect(
+      client.streamDirect("/chat/stream", { method: "POST", body: "{}" })
+    ).rejects.toMatchObject({
+      code: "STREAM_INTERRUPTED",
+      lastSeq: 2,
+      runId: "r_dir",
+      conversationUid: "c_dir"
+    });
+    expect(new SseStreamInterruptedError(2)).toBeInstanceOf(AgentClientError);
+
+    // 3. HTTP 200 返回 application/json 业务信封错误（如并发 409）直接识别拦截
+    const jsonClient = new AgentClient({
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 409, message: "并发生成中" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json; charset=utf-8" }
+        })
+    });
+    await expect(jsonClient.streamDirect("/chat/stream", { method: "POST" })).rejects.toMatchObject({
+      code: "409",
+      message: "并发生成中",
+      retryable: false
+    });
   });
 });

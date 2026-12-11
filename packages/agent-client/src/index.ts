@@ -8,11 +8,11 @@ export {
   type StreamReconnectEvent,
   type StreamRunOptions
 } from "./client.js";
-export { AgentClientError } from "./errors.js";
+export { AgentClientError, SseStreamInterruptedError } from "./errors.js";
 export {
   MemorySeqCheckpointStore,
   SessionStorageSeqStore,
   type RunCheckpoint,
   type SeqCheckpointStore
 } from "./seq-store.js";
-export { readSseStream } from "./sse-reader.js";
+export { drainSseBuffer, parseRawSseFrame, readSseStream, type RawSseFrame } from "./sse-reader.js";

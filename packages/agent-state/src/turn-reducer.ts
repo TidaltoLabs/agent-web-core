@@ -6,14 +6,18 @@ import {
   type AsyncTaskUpdatedPayload,
   type ChartArtifactPayload,
   type ContentDeltaPayload,
+  type ContentResetPayload,
+  type ContextCompactedPayload,
   type DonePayload,
   type ErrorPayload,
+  type EvidenceMetaPayload,
   type EvidenceTablePayload,
   type HitlRequestEventPayload,
   type HitlRequestPayload,
   type RunStartedPayload,
   type SseEventFrame,
   type StepEndPayload,
+  type StepRetryPayload,
   type StepStartPayload,
   type SubagentStepPayload,
   type ThinkingDeltaPayload
@@ -37,16 +41,32 @@ export interface SubagentStepView {
   summary?: string | null;
 }
 
+export interface StepRetryView {
+  attempt: number;
+  maxAttempts: number;
+  reasonCode: string;
+  reasonText: string;
+  fixHint: string;
+}
+
 export interface StepCardView {
   stepId: string;
   toolName: string;
   title: string;
   stage?: string | null;
-  status: "running" | "ok" | "error" | "cached" | "blocked";
+  stepIndex?: number | null;
+  phase?: string | null;
+  category?: string | null;
+  argsSummary?: Record<string, unknown> | null;
+  resultSummary?: Record<string, unknown> | null;
+  masked?: boolean;
+  ok?: boolean | null;
+  status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
   latencyMs?: number;
   summary?: string | null;
   errorCode?: string | null;
   expanded: boolean;
+  retries?: StepRetryView[];
   subagentSteps: SubagentStepView[];
 }
 
@@ -54,6 +74,13 @@ export interface ThinkingView {
   text: string;
   collapsed: boolean;
   autoCollapsed: boolean;
+  elapsedMs?: number;
+}
+
+export interface ContextCompactedView {
+  beforeTokens: number;
+  afterTokens: number;
+  keptMessages: number;
 }
 
 export interface ChartArtifactView {
@@ -68,10 +95,13 @@ export interface EvidenceTableView {
   tableId: string;
   title: string;
   columns: string[];
-  rows: unknown[][];
+  rows: Array<Record<string, unknown> | unknown[]>;
   totalRows: number;
   truncated: boolean;
   exportTicket?: string | null;
+  spaceCode?: string | null;
+  spaceName?: string | null;
+  maskedColumns?: string[];
 }
 
 export interface TurnErrorView {
@@ -94,9 +124,15 @@ export interface TurnViewState {
   cleanContent: string;
   chartPlaceholders: string[];
   chartsById: Record<string, ChartArtifactView>;
+  contextCompacted: ContextCompactedView | null;
   evidenceTables: EvidenceTableView[];
+  citations: Array<Record<string, unknown>>;
+  sqlTrace: Record<string, unknown> | null;
+  evidenceMeta: Record<string, unknown>;
   pendingHitl: HitlRequestPayload | null;
   tasks: Record<string, AsyncTaskRecord>;
+  totalMs: number | null;
+  totalSteps: number | null;
   usage: Record<string, unknown>;
   telemetry: Record<string, unknown> | null;
   error: TurnErrorView | null;
@@ -117,16 +153,23 @@ export function createInitialTurnState(): TurnViewState {
     thinking: {
       text: "",
       collapsed: false,
-      autoCollapsed: false
+      autoCollapsed: false,
+      elapsedMs: 0
     },
     steps: [],
     content: "",
     cleanContent: "",
     chartPlaceholders: [],
     chartsById: {},
+    contextCompacted: null,
     evidenceTables: [],
+    citations: [],
+    sqlTrace: null,
+    evidenceMeta: {},
     pendingHitl: null,
     tasks: {},
+    totalMs: null,
+    totalSteps: null,
     usage: {},
     telemetry: null,
     error: null
@@ -163,14 +206,16 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "thinking_delta": {
       const p = frame.payload as ThinkingDeltaPayload;
+      const collapsedByDone = Boolean(p.done);
       return {
         ...nextBase,
         status: state.status === "idle" ? "streaming" : state.status,
         thinking: {
           text: state.thinking.text + p.delta,
-          // 流式思考阶段默认保持展开，除非用户或前置逻辑已经明确折叠
-          collapsed: state.thinking.autoCollapsed ? state.thinking.collapsed : false,
-          autoCollapsed: state.thinking.autoCollapsed
+          // 流式思考阶段默认保持展开，若收到 done 标志或已自动收起则尊重状态
+          collapsed: collapsedByDone ? true : state.thinking.autoCollapsed ? state.thinking.collapsed : false,
+          autoCollapsed: collapsedByDone ? true : state.thinking.autoCollapsed,
+          elapsedMs: p.elapsedMs ?? state.thinking.elapsedMs ?? 0
         }
       };
     }
@@ -196,6 +241,28 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       };
     }
 
+    case "content_reset": {
+      const _p = frame.payload as ContentResetPayload;
+      return {
+        ...nextBase,
+        content: "",
+        cleanContent: "",
+        chartPlaceholders: []
+      };
+    }
+
+    case "context_compacted": {
+      const p = frame.payload as ContextCompactedPayload;
+      return {
+        ...nextBase,
+        contextCompacted: {
+          beforeTokens: p.beforeTokens,
+          afterTokens: p.afterTokens,
+          keptMessages: p.keptMessages ?? 0
+        }
+      };
+    }
+
     case "step_start": {
       const p = frame.payload as StepStartPayload;
       const existsIdx = state.steps.findIndex((s) => s.stepId === p.stepId);
@@ -204,14 +271,38 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         toolName: p.toolName,
         title: p.title,
         stage: p.stage ?? null,
+        stepIndex: p.stepIndex ?? null,
+        phase: p.phase ?? null,
+        category: p.category ?? null,
+        argsSummary: p.argsSummary ?? null,
         status: "running",
         expanded: false,
+        retries: [],
         subagentSteps: []
       };
       const steps =
         existsIdx === -1
           ? [...state.steps, card]
-          : state.steps.map((s, idx) => (idx === existsIdx ? { ...s, ...card, subagentSteps: s.subagentSteps } : s));
+          : state.steps.map((s, idx) =>
+              idx === existsIdx
+                ? { ...s, ...card, retries: s.retries ?? [], subagentSteps: s.subagentSteps }
+                : s
+            );
+      return { ...nextBase, steps };
+    }
+
+    case "step_retry": {
+      const p = frame.payload as StepRetryPayload;
+      const retryEntry: StepRetryView = {
+        attempt: p.attempt,
+        maxAttempts: p.maxAttempts,
+        reasonCode: p.reasonCode,
+        reasonText: p.reasonText ?? "",
+        fixHint: p.fixHint ?? ""
+      };
+      const steps = state.steps.map((s) =>
+        s.stepId === p.stepId ? { ...s, retries: [...(s.retries ?? []), retryEntry] } : s
+      );
       return { ...nextBase, steps };
     }
 
@@ -225,6 +316,9 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                   ...s,
                   status: p.status,
                   latencyMs: p.latencyMs,
+                  ok: p.ok ?? (p.status === "ok" || p.status === "cached"),
+                  resultSummary: p.resultSummary ?? s.resultSummary ?? null,
+                  masked: p.masked ?? s.masked ?? false,
                   summary: p.summary ?? s.summary ?? null,
                   errorCode: p.errorCode ?? null
                 }
@@ -238,9 +332,13 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               title: p.stepId,
               status: p.status,
               latencyMs: p.latencyMs,
+              ok: p.ok ?? (p.status === "ok" || p.status === "cached"),
+              resultSummary: p.resultSummary ?? null,
+              masked: p.masked ?? false,
               summary: p.summary ?? null,
               errorCode: p.errorCode ?? null,
               expanded: false,
+              retries: [],
               subagentSteps: []
             }
           ];
@@ -313,7 +411,10 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         rows: p.rows,
         totalRows: p.totalRows,
         truncated: p.truncated ?? false,
-        exportTicket: p.exportTicket ?? null
+        exportTicket: p.exportTicket ?? null,
+        spaceCode: p.spaceCode ?? null,
+        spaceName: p.spaceName ?? null,
+        maskedColumns: p.maskedColumns ?? []
       };
       const existsIdx = state.evidenceTables.findIndex((t) => t.tableId === p.tableId);
       const evidenceTables =
@@ -321,6 +422,16 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ? [...state.evidenceTables, view]
           : state.evidenceTables.map((t, i) => (i === existsIdx ? view : t));
       return { ...nextBase, evidenceTables };
+    }
+
+    case "evidence_meta": {
+      const p = frame.payload as EvidenceMetaPayload;
+      return {
+        ...nextBase,
+        citations: p.citations ?? state.citations,
+        sqlTrace: p.sqlTrace !== undefined ? p.sqlTrace : state.sqlTrace,
+        evidenceMeta: p.metadata ? { ...state.evidenceMeta, ...p.metadata } : state.evidenceMeta
+      };
     }
 
     case "hitl_request": {
@@ -389,7 +500,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       let nextStatus: TurnPhaseStatus = "completed";
       if (p.finishReason === "cancelled") {
         nextStatus = "cancelled";
-      } else if (p.finishReason === "hitl_paused") {
+      } else if (p.finishReason === "hitl_paused" || p.finishReason === "disambiguation_required") {
         nextStatus = "awaiting_hitl";
       } else if (p.finishReason === "refused") {
         nextStatus = "refused";
@@ -400,6 +511,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         finishReason: p.finishReason,
         cleanContent: cleaned,
         chartPlaceholders: extractChartPlaceholders(cleaned),
+        totalMs: p.totalMs ?? state.totalMs,
+        totalSteps: p.totalSteps ?? state.totalSteps,
         usage: p.usage,
         telemetry: p.telemetry ?? state.telemetry,
         thinking:

@@ -37,7 +37,13 @@ export class TaskBoardController {
   private error: string | null = null;
   private readonly listeners = new Set<TaskBoardListener>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
-  private autoRefreshCtx: { client: AgentClient; conversationUid?: string; intervalMs: number } | null = null;
+  private consecutiveErrors = 0;
+  private autoRefreshCtx: {
+    client: AgentClient;
+    conversationUid?: string;
+    intervalMs: number;
+    maxConsecutiveErrors: number;
+  } | null = null;
 
   getState(): TaskBoardState {
     return buildState(this.tasksMap, this.loading, this.error);
@@ -72,10 +78,18 @@ export class TaskBoardController {
         this.tasksMap.set(item.taskUid, item);
       }
       this.loading = false;
+      this.consecutiveErrors = 0;
       this.emit();
     } catch (err) {
       this.loading = false;
+      this.consecutiveErrors += 1;
       this.error = err instanceof Error ? err.message : String(err);
+      if (
+        this.autoRefreshCtx &&
+        this.consecutiveErrors >= this.autoRefreshCtx.maxConsecutiveErrors
+      ) {
+        this.clearRefreshTimer();
+      }
       this.emit();
       throw err;
     }
@@ -132,7 +146,12 @@ export class TaskBoardController {
   }
 
   private ensureAutoRefreshTimer(): void {
-    if (!this.autoRefreshCtx || this.refreshTimer !== null || this.getState().activeCount === 0) {
+    if (
+      !this.autoRefreshCtx ||
+      this.refreshTimer !== null ||
+      this.getState().activeCount === 0 ||
+      this.consecutiveErrors >= this.autoRefreshCtx.maxConsecutiveErrors
+    ) {
       return;
     }
     const { client, conversationUid, intervalMs } = this.autoRefreshCtx;
@@ -152,13 +171,15 @@ export class TaskBoardController {
    */
   startAutoRefresh(
     client: AgentClient,
-    options: { conversationUid?: string; intervalMs?: number } = {}
+    options: { conversationUid?: string; intervalMs?: number; maxConsecutiveErrors?: number } = {}
   ): () => void {
     this.clearRefreshTimer();
+    this.consecutiveErrors = 0;
     this.autoRefreshCtx = {
       client,
       conversationUid: options.conversationUid,
-      intervalMs: Math.max(200, options.intervalMs ?? 2000)
+      intervalMs: Math.max(200, options.intervalMs ?? 2000),
+      maxConsecutiveErrors: Math.max(1, options.maxConsecutiveErrors ?? 3)
     };
     void this.refresh(client, options.conversationUid)
       .then(() => {

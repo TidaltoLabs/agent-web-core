@@ -2,6 +2,81 @@ import { parseSseFrame, type SseEventFrame } from "@tidaltolabs/agent-protocol";
 import { AgentClientError } from "./errors.js";
 
 /**
+ * 未经结构化反序列化的原始 SSE 帧块（携带可选 event id 与事件名）。
+ */
+export interface RawSseFrame {
+  id?: string;
+  event: string;
+  data: string;
+}
+
+/**
+ * 增量扫描 SSE 文本缓冲区，拆分完整事件帧块（保留半包残余并忽略纯心跳注释）。
+ *
+ * @param buffer - 已累计解码的文本缓冲
+ * @returns 已提取的原始帧列表与未闭合尾部的 rest 字符串
+ */
+export function drainSseBuffer(buffer: string): { frames: RawSseFrame[]; rest: string } {
+  const normalized = buffer.replace(/\r\n/g, "\n");
+  const frames: RawSseFrame[] = [];
+  let start = 0;
+
+  while (true) {
+    const boundary = normalized.indexOf("\n\n", start);
+    if (boundary === -1) {
+      break;
+    }
+    const rawBlock = normalized.slice(start, boundary);
+    start = boundary + 2;
+
+    let frameId: string | undefined;
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of rawBlock.split("\n")) {
+      if (!line || line.startsWith(":")) {
+        continue;
+      }
+      if (line.startsWith("id:")) {
+        frameId = line.slice(3).trim();
+      } else if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim() || "message";
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+
+    if (dataLines.length > 0) {
+      frames.push({
+        id: frameId,
+        event: eventName,
+        data: dataLines.join("\n")
+      });
+    }
+  }
+
+  return { frames, rest: normalized.slice(start) };
+}
+
+/**
+ * 将原始 RawSseFrame 解析并校验为强类型 SseEventFrame。
+ */
+export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
+  const headerLines = [
+    ...(raw.id ? [`id: ${raw.id}`] : []),
+    `event: ${raw.event}`,
+    ...raw.data.split("\n").map((line) => `data: ${line}`)
+  ];
+  try {
+    return parseSseFrame(`${headerLines.join("\n")}\n\n`);
+  } catch (err) {
+    throw new AgentClientError("SSE_FRAME_INVALID", `SSE 事件帧校验失败: ${String(err)}`, {
+      retryable: false,
+      cause: err
+    });
+  }
+}
+
+/**
  * 增量解码二进制 SSE 响应流，按事件边界切分并解析为强类型 SseEventFrame。
  * 自动处理多字节 UTF-8 字符及单帧跨越多 chunk 到达、\r\n 行尾与注释心跳。
  *
@@ -17,28 +92,6 @@ export async function* readSseStream(
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
-  const processFrame = (rawFrame: string): SseEventFrame | null => {
-    const normalized = rawFrame.replace(/\r\n/g, "\n").trim();
-    if (!normalized) {
-      return null;
-    }
-    // 忽略纯注释/心跳帧（以 ':' 开头）
-    const nonCommentLines = normalized
-      .split("\n")
-      .filter((line) => line.length > 0 && !line.startsWith(":"));
-    if (nonCommentLines.length === 0) {
-      return null;
-    }
-    try {
-      return parseSseFrame(nonCommentLines.join("\n"));
-    } catch (err) {
-      throw new AgentClientError("SSE_FRAME_INVALID", `SSE 事件帧校验失败: ${String(err)}`, {
-        retryable: false,
-        cause: err
-      });
-    }
-  };
-
   try {
     while (true) {
       if (signal?.aborted) {
@@ -48,26 +101,19 @@ export async function* readSseStream(
       if (done) {
         break;
       }
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-
-      let sepIndex = buffer.indexOf("\n\n");
-      while (sepIndex !== -1) {
-        const rawBlock = buffer.slice(0, sepIndex);
-        buffer = buffer.slice(sepIndex + 2);
-        const frame = processFrame(rawBlock);
-        if (frame !== null) {
-          yield frame;
-        }
-        sepIndex = buffer.indexOf("\n\n");
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, rest } = drainSseBuffer(buffer);
+      buffer = rest;
+      for (const raw of frames) {
+        yield parseRawSseFrame(raw);
       }
     }
 
-    // 刷新尾部残余字节与未闭合尾帧
-    buffer += decoder.decode().replace(/\r\n/g, "\n");
+    buffer += decoder.decode();
     if (buffer.trim().length > 0) {
-      const tailFrame = processFrame(buffer);
-      if (tailFrame !== null) {
-        yield tailFrame;
+      const { frames } = drainSseBuffer(`${buffer}\n\n`);
+      for (const raw of frames) {
+        yield parseRawSseFrame(raw);
       }
     }
   } finally {

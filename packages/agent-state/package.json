@@ -1,7 +1,7 @@
 {
   "name": "@tidaltolabs/agent-state",
-  "version": "0.1.0",
-  "description": "零 UI 框架依赖的 TurnViewModel 13 类事件归约器、卡片折叠控制器与异步任务看板状态机",
+  "version": "0.2.0",
+  "description": "零 UI 框架依赖的 TurnViewModel 17 类事件归约器、合帧控制器、卡片折叠控制器与异步任务看板状态机",
   "license": "Apache-2.0",
   "author": "TidaltoLabs",
   "repository": {
@@ -48,7 +48,7 @@
   },
   "dependencies": {
     "@tidaltolabs/agent-client": "workspace:^",
-    "@tidaltolabs/agent-protocol": "^0.1.0"
+    "@tidaltolabs/agent-protocol": "^0.2.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

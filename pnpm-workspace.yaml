@@ -1,4 +1,4 @@
 packages:
   - "packages/*"
 minimumReleaseAgeExclude:
-  - '@tidaltolabs/agent-protocol@0.1.0'
+  - '@tidaltolabs/*'

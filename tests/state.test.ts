@@ -4,6 +4,7 @@ import { AgentClient } from "../packages/agent-client/src/index.js";
 import {
   TaskBoardController,
   TurnController,
+  createFrameBatcher,
   createInitialTurnState,
   reduceTurnFrame
 } from "../packages/agent-state/src/index.js";
@@ -398,6 +399,113 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       );
       await vi.advanceTimersByTimeAsync(1000);
       expect(listCalls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("支持 17 类新增事件归约、createFrameBatcher 合帧与 TaskBoard 连续错误熔断", async () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(st, makeFrame("run_started", { seq: 1, runId: "r17", conversationUid: "c17", mode: "data" }));
+    st = reduceTurnFrame(
+      st,
+      makeFrame("context_compacted", { seq: 2, beforeTokens: 8000, afterTokens: 2400, keptMessages: 6 })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_start", { seq: 3, stepId: "s1", toolName: "ws_run_sql", title: "查询", stepIndex: 1, phase: "execute" })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_retry", {
+        seq: 4,
+        stepId: "s1",
+        attempt: 1,
+        maxAttempts: 3,
+        reasonCode: "LIMIT_ADDED",
+        reasonText: "补充限定条件",
+        fixHint: "LIMIT 50"
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_end", { seq: 5, stepId: "s1", status: "warn", latencyMs: 42, masked: true })
+    );
+    st = reduceTurnFrame(st, makeFrame("content_delta", { seq: 6, delta: "旧草稿 Bearer sk-123" }));
+    st = reduceTurnFrame(st, makeFrame("content_reset", { seq: 7, reason: "exit_gate_rewrite" }));
+    st = reduceTurnFrame(st, makeFrame("content_delta", { seq: 8, delta: "脱敏后正文" }));
+    st = reduceTurnFrame(
+      st,
+      makeFrame("evidence_meta", {
+        seq: 9,
+        citations: [{ label: "体检空间" }],
+        sqlTrace: { datasource: "starrocks", masked: true },
+        metadata: { source: "v1" }
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("done", { seq: 10, finishReason: "disambiguation_required", usage: {}, totalMs: 500, totalSteps: 1 })
+    );
+
+    expect(st.contextCompacted).toEqual({ beforeTokens: 8000, afterTokens: 2400, keptMessages: 6 });
+    expect(st.steps[0]?.retries).toHaveLength(1);
+    expect(st.steps[0]?.masked).toBe(true);
+    expect(st.content).toBe("脱敏后正文");
+    expect(st.citations).toHaveLength(1);
+    expect(st.sqlTrace?.datasource).toBe("starrocks");
+    expect(st.status).toBe("awaiting_hitl");
+    expect(st.totalMs).toBe(500);
+
+    // 验证 createFrameBatcher 合并增量帧，遇到控制帧立即按序 flush
+    const batches: string[][] = [];
+    const timers: Array<() => void> = [];
+    const batcher = createFrameBatcher(
+      (frames) => {
+        batches.push(frames.map((f) => `${f.event}:${f.seq}`));
+      },
+      {
+        scheduleFrame: (cb) => {
+          timers.push(cb);
+          return () => {};
+        }
+      }
+    );
+    batcher.push(makeFrame("content_delta", { seq: 1, delta: "A" }));
+    batcher.push(makeFrame("content_delta", { seq: 2, delta: "B" }));
+    batcher.push(makeFrame("done", { seq: 3, finishReason: "stop", usage: {} }));
+    expect(batches).toEqual([
+      ["content_delta:1", "content_delta:2"],
+      ["done:3"]
+    ]);
+
+    // 验证 TaskBoardController 连续轮询失败熔断停表
+    vi.useFakeTimers();
+    try {
+      let errCalls = 0;
+      const errClient = new AgentClient({
+        fetchImpl: async () => {
+          errCalls += 1;
+          return new Response("down", { status: 503 });
+        }
+      });
+      const board = new TaskBoardController();
+      board.applyFrame(
+        makeFrame("async_task_created", {
+          seq: 1,
+          taskUid: "t_err",
+          taskType: "export",
+          title: "测试",
+          status: "running"
+        })
+      );
+      const stopErr = board.startAutoRefresh(errClient, { intervalMs: 200, maxConsecutiveErrors: 2 });
+      await vi.advanceTimersByTimeAsync(10); // 第 1 次立即请求失败
+      expect(errCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(220); // 第 2 次定时失败后达到上限 2 并停表
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(errCalls).toBeLessThanOrEqual(2);
+      stopErr();
     } finally {
       vi.useRealTimers();
     }
