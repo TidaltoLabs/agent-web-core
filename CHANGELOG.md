@@ -2,6 +2,16 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [0.3.0] - 2026-12-11
+
+### Added & Changed
+- 升级对齐 `@tidaltolabs/agent-protocol@^0.3.0`；
+- `@tidaltolabs/agent-client`：`AgentClient` 改为每次请求动态解析 `fetchImpl ?? globalThis.fetch`（解决测试或运行期覆盖 `globalThis.fetch` 失效问题），并新增 `submitHitl()` 快捷回执提交方法；
+- `@tidaltolabs/agent-state`：
+  - `createFrameBatcher` 新增 `leadingImmediate`（默认 `true`）冷启动首 Token 零延迟立即刷帧并进入节流周期；
+  - `turn-reducer` 将 `EvidenceTableView` 泛化为 `scopeCode`/`scopeName`（保留 `spaceCode`/`spaceName` 兼容），接入 `finishReason: "circuit_breaker"`、`finishReasonDetail` 与 `mergeTaskRecord()` 防回退合并，并新增导出多轮产出物去重函数 `dedupeTurnDeliverables()`；
+  - `TaskBoardController` 接入 `mergeTaskRecord()` 并新增 `setFilter()`、`setPagination()`、`setLiveOverride()`/`clearLiveOverride()` 与 `onTaskCompleted` 完成回调。
+
 ## [0.2.0] - 2026-12-11
 
 ### Added & Changed

@@ -1,41 +1,114 @@
 import type { AgentClient } from "@tidaltolabs/agent-client";
-import type {
-  AsyncTaskCreatedPayload,
-  AsyncTaskRecord,
-  AsyncTaskUpdatedPayload,
-  SseEventFrame
+import {
+  mergeTaskRecord,
+  type AsyncTaskCreatedPayload,
+  type AsyncTaskRecord,
+  type AsyncTaskUpdatedPayload,
+  type SseEventFrame,
+  type TaskStatus
 } from "@tidaltolabs/agent-protocol";
+
+export interface TaskBoardFilter {
+  status?: TaskStatus | "all";
+  taskType?: string;
+  search?: string;
+}
 
 export interface TaskBoardState {
   tasks: AsyncTaskRecord[];
+  filteredTasks: AsyncTaskRecord[];
+  pagedTasks: AsyncTaskRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+  filter: TaskBoardFilter;
   activeCount: number;
   loading: boolean;
   error: string | null;
 }
 
 export type TaskBoardListener = (state: TaskBoardState) => void;
+export type TaskCompletedCallback = (task: AsyncTaskRecord) => void;
+
+export interface TaskBoardControllerOptions {
+  pageSize?: number;
+  onTaskCompleted?: TaskCompletedCallback;
+}
 
 const ACTIVE_STATUSES = new Set(["queued", "running"]);
 
-function buildState(tasksMap: Map<string, AsyncTaskRecord>, loading: boolean, error: string | null): TaskBoardState {
-  const tasks = Array.from(tasksMap.values());
+function matchesFilter(task: AsyncTaskRecord, filter: TaskBoardFilter): boolean {
+  if (filter.status && filter.status !== "all" && task.status !== filter.status) {
+    return false;
+  }
+  if (filter.taskType && task.taskType !== filter.taskType) {
+    return false;
+  }
+  if (filter.search) {
+    const q = filter.search.trim().toLowerCase();
+    if (q) {
+      const hay = `${task.title} ${task.taskType} ${task.taskUid}`.toLowerCase();
+      if (!hay.includes(q)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function buildState(
+  tasksMap: Map<string, AsyncTaskRecord>,
+  liveOverrides: Map<string, Partial<AsyncTaskRecord>>,
+  filter: TaskBoardFilter,
+  page: number,
+  pageSize: number,
+  loading: boolean,
+  error: string | null
+): TaskBoardState {
+  const tasks = Array.from(tasksMap.values()).map((item) => {
+    const ov = liveOverrides.get(item.taskUid);
+    return ov ? mergeTaskRecord(item, { ...ov, taskUid: item.taskUid }) : item;
+  });
   let activeCount = 0;
   for (const t of tasks) {
     if (ACTIVE_STATUSES.has(t.status)) {
       activeCount += 1;
     }
   }
-  return { tasks, activeCount, loading, error };
+  const filteredTasks = tasks.filter((t) => matchesFilter(t, filter));
+  const total = filteredTasks.length;
+  const safePageSize = Math.max(1, pageSize);
+  const maxPage = Math.max(1, Math.ceil(total / safePageSize));
+  const safePage = Math.min(Math.max(1, page), maxPage);
+  const start = (safePage - 1) * safePageSize;
+  const pagedTasks = filteredTasks.slice(start, start + safePageSize);
+  return {
+    tasks,
+    filteredTasks,
+    pagedTasks,
+    total,
+    page: safePage,
+    pageSize: safePageSize,
+    filter: { ...filter },
+    activeCount,
+    loading,
+    error
+  };
 }
 
 /**
- * 异步交付任务空间看板控制器，统一合并 REST 拉取与 SSE 实时事件更新。
+ * 异步交付任务空间看板控制器，统一合并 REST 拉取与 SSE 实时事件更新，支持过滤、分页、局部覆盖与完成回调。
  */
 export class TaskBoardController {
   private readonly tasksMap = new Map<string, AsyncTaskRecord>();
+  private readonly liveOverrides = new Map<string, Partial<AsyncTaskRecord>>();
+  private filter: TaskBoardFilter = {};
+  private page = 1;
+  private pageSize = 20;
   private loading = false;
   private error: string | null = null;
   private readonly listeners = new Set<TaskBoardListener>();
+  private readonly completedCallbacks = new Set<TaskCompletedCallback>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private consecutiveErrors = 0;
   private autoRefreshCtx: {
@@ -45,8 +118,84 @@ export class TaskBoardController {
     maxConsecutiveErrors: number;
   } | null = null;
 
+  constructor(options: TaskBoardControllerOptions = {}) {
+    if (options.pageSize !== undefined) {
+      this.pageSize = Math.max(1, options.pageSize);
+    }
+    if (options.onTaskCompleted) {
+      this.completedCallbacks.add(options.onTaskCompleted);
+    }
+  }
+
   getState(): TaskBoardState {
-    return buildState(this.tasksMap, this.loading, this.error);
+    return buildState(
+      this.tasksMap,
+      this.liveOverrides,
+      this.filter,
+      this.page,
+      this.pageSize,
+      this.loading,
+      this.error
+    );
+  }
+
+  /**
+   * 订阅任务首次到达 succeeded 终态的通知回调（返回取消订阅函数）。
+   */
+  onTaskCompleted(cb: TaskCompletedCallback): () => void {
+    this.completedCallbacks.add(cb);
+    return () => {
+      this.completedCallbacks.delete(cb);
+    };
+  }
+
+  private notifyIfNewlySucceeded(prev: AsyncTaskRecord | undefined, next: AsyncTaskRecord): void {
+    if (next.status === "succeeded" && prev?.status !== "succeeded") {
+      for (const cb of this.completedCallbacks) {
+        cb(next);
+      }
+    }
+  }
+
+  /**
+   * 更新任务过滤条件并自动回到第 1 页。
+   */
+  setFilter(patch: Partial<TaskBoardFilter>): void {
+    this.filter = { ...this.filter, ...patch };
+    this.page = 1;
+    this.emit();
+  }
+
+  /**
+   * 切换分页页码或每页条数。
+   */
+  setPagination(page: number, pageSize?: number): void {
+    if (pageSize !== undefined) {
+      this.pageSize = Math.max(1, pageSize);
+    }
+    this.page = Math.max(1, page);
+    this.emit();
+  }
+
+  /**
+   * 写入外部即时覆盖字段（如本地预览进度或自定义状态），渲染时自动合并到账本快照。
+   */
+  setLiveOverride(taskUid: string, patch: Partial<AsyncTaskRecord>): void {
+    const prev = this.liveOverrides.get(taskUid);
+    this.liveOverrides.set(taskUid, { ...prev, ...patch });
+    this.emit();
+  }
+
+  /**
+   * 清除指定或全部外部覆盖字段。
+   */
+  clearLiveOverride(taskUid?: string): void {
+    if (taskUid !== undefined) {
+      this.liveOverrides.delete(taskUid);
+    } else {
+      this.liveOverrides.clear();
+    }
+    this.emit();
   }
 
   subscribe(listener: TaskBoardListener): () => void {
@@ -73,9 +222,15 @@ export class TaskBoardController {
     this.emit();
     try {
       const list = await client.listTasks(conversationUid ? { conversationUid } : undefined);
+      const prevSnapshot = new Map(this.tasksMap);
       this.tasksMap.clear();
       for (const item of list) {
-        this.tasksMap.set(item.taskUid, item);
+        const prev = prevSnapshot.get(item.taskUid);
+        const merged = mergeTaskRecord(prev, item);
+        this.tasksMap.set(item.taskUid, merged);
+        if (prev) {
+          this.notifyIfNewlySucceeded(prev, merged);
+        }
       }
       this.loading = false;
       this.consecutiveErrors = 0;
@@ -101,14 +256,16 @@ export class TaskBoardController {
   applyFrame(frame: SseEventFrame): void {
     if (frame.event === "async_task_created") {
       const p = frame.payload as AsyncTaskCreatedPayload;
-      this.tasksMap.set(p.taskUid, {
+      const prev = this.tasksMap.get(p.taskUid);
+      const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
         taskType: p.taskType,
         title: p.title,
         status: p.status,
-        progressPct: 0,
         summaryPayload: p.summaryPayload
       });
+      this.tasksMap.set(p.taskUid, merged);
+      this.notifyIfNewlySucceeded(prev, merged);
       this.emit();
       this.ensureAutoRefreshTimer();
       return;
@@ -117,20 +274,18 @@ export class TaskBoardController {
     if (frame.event === "async_task_updated") {
       const p = frame.payload as AsyncTaskUpdatedPayload;
       const prev = this.tasksMap.get(p.taskUid);
-      this.tasksMap.set(p.taskUid, {
+      const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
-        taskType: prev?.taskType ?? "async_job",
-        title: prev?.title ?? p.taskUid,
         status: p.status,
-        stage: p.stage ?? prev?.stage ?? null,
-        progressPct: p.progressPct ?? prev?.progressPct ?? (p.status === "succeeded" ? 100 : 0),
-        conversationUid: prev?.conversationUid,
-        artifact: p.artifact ?? prev?.artifact ?? null,
-        summaryPayload: prev?.summaryPayload,
-        errorMessage: p.errorMessage ?? prev?.errorMessage ?? null
+        stage: p.stage,
+        progressPct: p.progressPct ?? undefined,
+        artifact: p.artifact,
+        errorMessage: p.errorMessage
       });
+      this.tasksMap.set(p.taskUid, merged);
+      this.notifyIfNewlySucceeded(prev, merged);
       this.emit();
-      if (ACTIVE_STATUSES.has(p.status)) {
+      if (ACTIVE_STATUSES.has(merged.status)) {
         this.ensureAutoRefreshTimer();
       } else if (this.getState().activeCount === 0) {
         this.clearRefreshTimer();

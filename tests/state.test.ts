@@ -6,6 +6,7 @@ import {
   TurnController,
   createFrameBatcher,
   createInitialTurnState,
+  dedupeTurnDeliverables,
   reduceTurnFrame
 } from "../packages/agent-state/src/index.js";
 
@@ -457,7 +458,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(st.status).toBe("awaiting_hitl");
     expect(st.totalMs).toBe(500);
 
-    // 验证 createFrameBatcher 合并增量帧，遇到控制帧立即按序 flush
+    // 验证 createFrameBatcher 合并增量帧（leadingImmediate=false 延迟合帧；默认 leadingImmediate=true 首帧即时刷出）
     const batches: string[][] = [];
     const timers: Array<() => void> = [];
     const batcher = createFrameBatcher(
@@ -465,6 +466,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
         batches.push(frames.map((f) => `${f.event}:${f.seq}`));
       },
       {
+        leadingImmediate: false,
         scheduleFrame: (cb) => {
           timers.push(cb);
           return () => {};
@@ -478,6 +480,28 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       ["content_delta:1", "content_delta:2"],
       ["done:3"]
     ]);
+
+    const fastBatches: string[][] = [];
+    const fastTimers: Array<() => void> = [];
+    const fastBatcher = createFrameBatcher(
+      (frames) => {
+        fastBatches.push(frames.map((f) => `${f.event}:${f.seq}`));
+      },
+      {
+        scheduleFrame: (cb) => {
+          fastTimers.push(cb);
+          return () => {};
+        }
+      }
+    );
+    fastBatcher.push(makeFrame("content_delta", { seq: 1, delta: "首字" }));
+    // 冷启动首帧零延迟立即刷出，同时开启冷却窗口合帧同 tick 后续帧
+    expect(fastBatches).toEqual([["content_delta:1"]]);
+    fastBatcher.push(makeFrame("content_delta", { seq: 2, delta: "二" }));
+    fastBatcher.push(makeFrame("content_delta", { seq: 3, delta: "三" }));
+    expect(fastBatches).toEqual([["content_delta:1"]]);
+    fastTimers.forEach((cb) => cb());
+    expect(fastBatches).toEqual([["content_delta:1"], ["content_delta:2", "content_delta:3"]]);
 
     // 验证 TaskBoardController 连续轮询失败熔断停表
     vi.useFakeTimers();
@@ -509,5 +533,75 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("覆盖 0.3.0 scopeCode、circuit_breaker、dedupeTurnDeliverables 与 TaskBoardController 筛选分页覆写回调", async () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(st, makeFrame("run_started", { seq: 1, runId: "r_cb", conversationUid: "c_cb", mode: "data" }));
+    st = reduceTurnFrame(
+      st,
+      makeFrame("evidence_table", {
+        seq: 2,
+        tableId: "tbl_scope",
+        title: "作用域表",
+        scopeCode: "org.hr",
+        scopeName: "人力域",
+        columns: ["部门"],
+        rows: [["研发"]],
+        totalRows: 1
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("chart", { seq: 3, chartId: "ch_shared", chartType: "bar", title: "V1", option: { v: 1 } })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("done", { seq: 4, finishReason: "circuit_breaker", reasonDetail: "连续两次 SQL 超限", usage: {} })
+    );
+    expect(st.status).toBe("completed");
+    expect(st.finishReason).toBe("circuit_breaker");
+    expect(st.finishReasonDetail).toBe("连续两次 SQL 超限");
+    expect(st.evidenceTables[0]?.scopeCode).toBe("org.hr");
+    expect(st.evidenceTables[0]?.spaceName).toBe("人力域");
+
+    let st2 = createInitialTurnState();
+    st2 = reduceTurnFrame(
+      st2,
+      makeFrame("chart", { seq: 1, chartId: "ch_shared", chartType: "line", title: "V2", option: { v: 2 } })
+    );
+    const deduped = dedupeTurnDeliverables([st, st2]);
+    expect(deduped.charts).toHaveLength(1);
+    expect(deduped.charts[0]?.title).toBe("V2");
+    expect(deduped.evidenceTables).toHaveLength(1);
+
+    const completedUids: string[] = [];
+    const board = new TaskBoardController({ pageSize: 1, onTaskCompleted: (t) => completedUids.push(t.taskUid) });
+    board.applyFrame(
+      makeFrame("async_task_created", { seq: 1, taskUid: "tk1", taskType: "deep_report", title: "一厂月报", status: "queued" })
+    );
+    board.applyFrame(
+      makeFrame("async_task_created", { seq: 2, taskUid: "tk2", taskType: "excel_export", title: "明细导出", status: "running" })
+    );
+    expect(board.getState().total).toBe(2);
+    expect(board.getState().pagedTasks.map((t) => t.taskUid)).toEqual(["tk1"]);
+    board.setPagination(2);
+    expect(board.getState().pagedTasks.map((t) => t.taskUid)).toEqual(["tk2"]);
+
+    board.setFilter({ search: "月报" });
+    expect(board.getState().filteredTasks.map((t) => t.taskUid)).toEqual(["tk1"]);
+    board.setFilter({ search: "" });
+
+    board.setLiveOverride("tk2", { stage: "写入Sheet2", progressPct: 85 });
+    expect(board.getState().tasks.find((t) => t.taskUid === "tk2")?.stage).toBe("写入Sheet2");
+    board.clearLiveOverride("tk2");
+    expect(board.getState().tasks.find((t) => t.taskUid === "tk2")?.stage ?? null).toBeNull();
+
+    board.applyFrame(makeFrame("async_task_updated", { seq: 3, taskUid: "tk1", status: "succeeded", stage: "完成" }));
+    // 迟到的 running 帧不回退终态
+    board.applyFrame(makeFrame("async_task_updated", { seq: 4, taskUid: "tk1", status: "running", progressPct: 20 }));
+    expect(completedUids).toEqual(["tk1"]);
+    expect(board.getState().tasks.find((t) => t.taskUid === "tk1")?.status).toBe("succeeded");
+    expect(board.getState().tasks.find((t) => t.taskUid === "tk1")?.progressPct).toBe(100);
   });
 });

@@ -1,6 +1,6 @@
 # `@tidaltolabs/agent-state`
 
-> 零 UI 框架依赖的前端交互状态机：提供 13 类 SSE 事件纯函数归约器、`TurnController`（含思考自动折叠与 HITL 回执构建）与 `TaskBoardController`（含任务看板自动轮询停启控制）。
+> 零 UI 框架依赖的前端交互状态机：提供 17 类 SSE 事件纯函数归约器、`TurnController`（含思考自动折叠、`dedupeTurnDeliverables` 与 HITL 回执构建）与 `TaskBoardController`（含筛选分页、外部状态覆盖与完成回调）。
 
 ---
 

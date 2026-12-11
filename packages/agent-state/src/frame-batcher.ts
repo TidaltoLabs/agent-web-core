@@ -5,6 +5,8 @@ export interface FrameBatcherOptions {
   isBatchableFrame?: (frame: SseEventFrame) => boolean;
   /** 可选自定义调度函数（默认浏览器优先使用 requestAnimationFrame，非浏览器环境回退 16ms setTimeout）。 */
   scheduleFrame?: (flushCallback: () => void) => () => void;
+  /** 冷启动首帧是否零延迟立即同步刷出（默认 true），随后进入帧冷却合并窗口。 */
+  leadingImmediate?: boolean;
 }
 
 export interface FrameBatcher<T = SseEventFrame> {
@@ -42,6 +44,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
     options.isBatchableFrame ??
     ((frame: unknown) => DEFAULT_BATCHABLE_EVENTS.has((frame as { event: string }).event));
   const schedule = options.scheduleFrame ?? defaultSchedule;
+  const leadingImmediate = options.leadingImmediate ?? true;
 
   let pending: T[] = [];
   let cancelScheduled: (() => void) | null = null;
@@ -71,6 +74,15 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
     if (!isBatchable(frame as unknown as SseEventFrame)) {
       flush();
       onFlush([frame]);
+      return;
+    }
+    if (leadingImmediate && cancelScheduled === null && pending.length === 0) {
+      // 冷启动首 Token 零延迟立即同步渲染，同时开启帧冷却计时器以合并同一帧内的后续 delta
+      onFlush([frame]);
+      cancelScheduled = schedule(() => {
+        cancelScheduled = null;
+        flush();
+      });
       return;
     }
     pending.push(frame);

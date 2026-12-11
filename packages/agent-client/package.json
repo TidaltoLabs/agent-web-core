@@ -1,6 +1,6 @@
 {
   "name": "@tidaltolabs/agent-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "零 UI 框架依赖的 SSE v1 增量解析、afterSeq 断点续流与任务接口无头客户端",
   "license": "Apache-2.0",
   "author": "TidaltoLabs",
@@ -48,7 +48,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
   "dependencies": {
-    "@tidaltolabs/agent-protocol": "^0.2.0"
+    "@tidaltolabs/agent-protocol": "^0.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

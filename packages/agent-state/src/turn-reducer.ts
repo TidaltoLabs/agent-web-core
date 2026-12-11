@@ -1,5 +1,6 @@
 import {
   extractChartPlaceholders,
+  mergeTaskRecord,
   stripDanglingChartPlaceholders,
   type AsyncTaskCreatedPayload,
   type AsyncTaskRecord,
@@ -99,6 +100,8 @@ export interface EvidenceTableView {
   totalRows: number;
   truncated: boolean;
   exportTicket?: string | null;
+  scopeCode?: string | null;
+  scopeName?: string | null;
   spaceCode?: string | null;
   spaceName?: string | null;
   maskedColumns?: string[];
@@ -118,6 +121,7 @@ export interface TurnViewState {
   lastSeq: number;
   status: TurnPhaseStatus;
   finishReason: DonePayload["finishReason"] | null;
+  finishReasonDetail: string | null;
   thinking: ThinkingView;
   steps: StepCardView[];
   content: string;
@@ -150,6 +154,7 @@ export function createInitialTurnState(): TurnViewState {
     lastSeq: 0,
     status: "idle",
     finishReason: null,
+    finishReasonDetail: null,
     thinking: {
       text: "",
       collapsed: false,
@@ -404,6 +409,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "evidence_table": {
       const p = frame.payload as EvidenceTablePayload;
+      const resolvedScopeCode = p.scopeCode ?? p.spaceCode ?? null;
+      const resolvedScopeName = p.scopeName ?? p.spaceName ?? null;
       const view: EvidenceTableView = {
         tableId: p.tableId,
         title: p.title,
@@ -412,8 +419,10 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         totalRows: p.totalRows,
         truncated: p.truncated ?? false,
         exportTicket: p.exportTicket ?? null,
-        spaceCode: p.spaceCode ?? null,
-        spaceName: p.spaceName ?? null,
+        scopeCode: resolvedScopeCode,
+        scopeName: resolvedScopeName,
+        spaceCode: resolvedScopeCode,
+        spaceName: resolvedScopeName,
         maskedColumns: p.maskedColumns ?? []
       };
       const existsIdx = state.evidenceTables.findIndex((t) => t.tableId === p.tableId);
@@ -443,6 +452,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           requestId: p.requestId,
           kind: p.kind,
           prompt: p.prompt,
+          entityType: p.entityType ?? null,
           options: p.options,
           metadata: p.metadata
         }
@@ -451,15 +461,14 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "async_task_created": {
       const p = frame.payload as AsyncTaskCreatedPayload;
-      const rec: AsyncTaskRecord = {
+      const rec = mergeTaskRecord(state.tasks[p.taskUid], {
         taskUid: p.taskUid,
         taskType: p.taskType,
         title: p.title,
         status: p.status,
-        progressPct: 0,
         conversationUid: state.conversationUid,
         summaryPayload: p.summaryPayload
-      };
+      });
       return {
         ...nextBase,
         tasks: {
@@ -472,18 +481,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
     case "async_task_updated": {
       const p = frame.payload as AsyncTaskUpdatedPayload;
       const prev = state.tasks[p.taskUid];
-      const nextRec: AsyncTaskRecord = {
+      const nextRec = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
-        taskType: prev?.taskType ?? "async_job",
-        title: prev?.title ?? p.taskUid,
         status: p.status,
-        stage: p.stage ?? prev?.stage ?? null,
-        progressPct: p.progressPct ?? prev?.progressPct ?? (p.status === "succeeded" ? 100 : 0),
+        stage: p.stage,
+        progressPct: p.progressPct ?? undefined,
         conversationUid: prev?.conversationUid ?? state.conversationUid,
-        artifact: p.artifact ?? prev?.artifact ?? null,
-        summaryPayload: prev?.summaryPayload,
-        errorMessage: p.errorMessage ?? prev?.errorMessage ?? null
-      };
+        artifact: p.artifact,
+        errorMessage: p.errorMessage
+      });
       return {
         ...nextBase,
         tasks: {
@@ -509,6 +515,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         ...nextBase,
         status: nextStatus,
         finishReason: p.finishReason,
+        finishReasonDetail: p.reasonDetail ?? state.finishReasonDetail,
         cleanContent: cleaned,
         chartPlaceholders: extractChartPlaceholders(cleaned),
         totalMs: p.totalMs ?? state.totalMs,
@@ -535,4 +542,44 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       };
     }
   }
+}
+
+export interface DeliverableDedupeResult {
+  charts: ChartArtifactView[];
+  evidenceTables: EvidenceTableView[];
+}
+
+/**
+ * 对多轮对话历史或报告产物集合中的图表与证据表执行按标识保序去重（后者覆盖同名旧版本）。
+ */
+export function dedupeTurnDeliverables(
+  turns: ReadonlyArray<
+    Pick<Partial<TurnViewState>, "chartsById" | "evidenceTables"> & {
+      charts?: ReadonlyArray<ChartArtifactView>;
+    }
+  >
+): DeliverableDedupeResult {
+  const chartsMap = new Map<string, ChartArtifactView>();
+  const tablesMap = new Map<string, EvidenceTableView>();
+  for (const turn of turns) {
+    if (turn.chartsById) {
+      for (const chart of Object.values(turn.chartsById)) {
+        chartsMap.set(chart.chartId, chart);
+      }
+    }
+    if (turn.charts) {
+      for (const chart of turn.charts) {
+        chartsMap.set(chart.chartId, chart);
+      }
+    }
+    if (turn.evidenceTables) {
+      for (const tbl of turn.evidenceTables) {
+        tablesMap.set(tbl.tableId, tbl);
+      }
+    }
+  }
+  return {
+    charts: Array.from(chartsMap.values()),
+    evidenceTables: Array.from(tablesMap.values())
+  };
 }

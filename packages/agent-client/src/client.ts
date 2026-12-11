@@ -113,7 +113,7 @@ function parseEnvelopeError(bodyText: string, httpStatus: number): { code: strin
  */
 export class AgentClient {
   private readonly baseUrl: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly customFetch?: typeof fetch;
   private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly onUnauthorized?: () => Promise<void> | void;
   public readonly seqStore: SeqCheckpointStore;
@@ -122,8 +122,8 @@ export class AgentClient {
 
   constructor(options: AgentClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
-    if (typeof this.fetchImpl !== "function") {
+    this.customFetch = options.fetchImpl;
+    if (typeof this.resolveFetch() !== "function") {
       throw new AgentClientError("FETCH_UNAVAILABLE", "当前环境缺少 fetch 实现，请注入 fetchImpl。");
     }
     this.getHeaders = options.getHeaders;
@@ -131,6 +131,10 @@ export class AgentClient {
     this.seqStore = options.seqStore ?? new MemorySeqCheckpointStore();
     this.maxRetries = options.maxRetries ?? 3;
     this.initialBackoffMs = options.initialBackoffMs ?? 100;
+  }
+
+  private resolveFetch(): typeof fetch {
+    return this.customFetch ?? globalThis.fetch;
   }
 
   private buildUrl(pathname: string): string {
@@ -163,13 +167,13 @@ export class AgentClient {
         ...(init.headers as Record<string, string> | undefined)
       });
 
-    let resp = await this.fetchImpl(url, {
+    let resp = await this.resolveFetch()(url, {
       ...init,
       headers: await makeHeaders()
     });
     if (resp.status === 401 && this.onUnauthorized) {
       await this.onUnauthorized();
-      resp = await this.fetchImpl(url, {
+      resp = await this.resolveFetch()(url, {
         ...init,
         headers: await makeHeaders()
       });
@@ -205,6 +209,22 @@ export class AgentClient {
       updatedAt: Date.now()
     });
     return res;
+  }
+
+  /**
+   * 便捷提交 HITL 人工确认/消歧回执并启动下一轮执行。
+   */
+  async submitHitl(
+    conversationUid: string,
+    resolution: HitlResolution,
+    extra?: Omit<Partial<StartTurnRequest>, "conversationUid" | "hitlResolution">
+  ): Promise<StartTurnResponse> {
+    return this.startTurn({
+      ...extra,
+      conversationUid,
+      message: extra?.message ?? resolution.selectedOptionId,
+      hitlResolution: resolution
+    });
   }
 
   /**

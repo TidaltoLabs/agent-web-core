@@ -346,4 +346,33 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
       retryable: false
     });
   });
+
+  it("支持运行期动态解析 globalThis.fetch 与 submitHitl 快捷回执", async () => {
+    const origFetch = globalThis.fetch;
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const client = new AgentClient({ baseUrl: "https://dyn.local" });
+    globalThis.fetch = (async (_input, init) => {
+      if (init?.body) {
+        seenBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      }
+      return Response.json({ conversationUid: "c_hitl", runId: "r_hitl" });
+    }) as typeof fetch;
+
+    try {
+      const res = await client.submitHitl(
+        "c_hitl",
+        { requestId: "req_1", selectedOptionId: "opt_a", approved: true, payload: { note: "ok" } },
+        { mode: "data" }
+      );
+      expect(res).toEqual({ conversationUid: "c_hitl", runId: "r_hitl" });
+      expect(seenBodies[0]).toMatchObject({
+        conversationUid: "c_hitl",
+        message: "opt_a",
+        mode: "data",
+        hitlResolution: { requestId: "req_1", selectedOptionId: "opt_a", approved: true }
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
