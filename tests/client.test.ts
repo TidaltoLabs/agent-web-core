@@ -375,4 +375,79 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("覆盖 0.4.0 streamTurnDirect、会话 CRUD、capabilities 与审计查询端点", async () => {
+    const encoder = new TextEncoder();
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    const client = new AgentClient({
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? init.body : undefined;
+        calls.push({ method, url, body });
+
+        if (url === "/runs/stream" && method === "POST") {
+          const sse = [
+            'event: run_started\ndata: {"seq":1,"runId":"r_dir","conversationUid":"c_dir","mode":"data"}\n\n',
+            'event: done\ndata: {"seq":2,"finishReason":"stop","usage":{}}\n\n'
+          ].join("");
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(ctrl) {
+                ctrl.enqueue(encoder.encode(sse));
+                ctrl.close();
+              }
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } }
+          );
+        }
+        if (url.startsWith("/conversations") && method === "GET" && url === "/conversations?mode=data") {
+          return Response.json([{ conversationUid: "c_1", userId: "u1", mode: "data", title: "测试", messageCount: 2 }]);
+        }
+        if (url === "/conversations" && method === "POST") {
+          return Response.json({ conversationUid: "c_new", userId: "u1", mode: "data", title: "新建", messageCount: 0 });
+        }
+        if (url === "/conversations/c_1" && method === "GET") {
+          return Response.json({
+            conversation: { conversationUid: "c_1", userId: "u1", mode: "data", title: "测试", messageCount: 1 },
+            messages: [],
+            activeRunId: null
+          });
+        }
+        if (url === "/conversations/c_1" && method === "PATCH") {
+          return Response.json({ conversationUid: "c_1", userId: "u1", mode: "data", title: "改名", messageCount: 1 });
+        }
+        if (url === "/conversations/c_1" && method === "DELETE") {
+          return Response.json({ deleted: true });
+        }
+        if (url === "/capabilities") {
+          return Response.json({ modes: [{ name: "data" }], capabilities: [] });
+        }
+        if (url.startsWith("/audits/turns")) {
+          return Response.json([{ runId: "r_dir", conversationUid: "c_dir", userId: "u1", mode: "data", status: "succeeded" }]);
+        }
+        if (url.startsWith("/audits/tools")) {
+          return Response.json([{ auditUid: "a1", runId: "r_dir", toolName: "query", status: "ok" }]);
+        }
+        return Response.json({}, { status: 404 });
+      }
+    });
+
+    const frames: string[] = [];
+    const lastSeq = await client.streamTurnDirect(
+      { message: "hi", mode: "data" },
+      { onFrame: (f) => frames.push(f.event) }
+    );
+    expect(lastSeq).toBe(2);
+    expect(frames).toEqual(["run_started", "done"]);
+
+    expect((await client.listConversations({ mode: "data" }))[0]?.conversationUid).toBe("c_1");
+    expect((await client.createConversation({ title: "新建", mode: "data" })).conversationUid).toBe("c_new");
+    expect((await client.getConversationDetail("c_1")).conversation.title).toBe("测试");
+    expect((await client.updateConversation("c_1", { title: "改名" })).title).toBe("改名");
+    expect((await client.deleteConversation("c_1")).deleted).toBe(true);
+    expect((await client.getCapabilities()).modes).toHaveLength(1);
+    expect((await client.listTurnAudits({ mode: "data" }))[0]?.runId).toBe("r_dir");
+    expect((await client.listToolAudits({ runId: "r_dir" }))[0]?.toolName).toBe("query");
+  });
 });

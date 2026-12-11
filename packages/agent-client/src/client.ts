@@ -1,4 +1,11 @@
-import type { AsyncTaskRecord, RunStartedPayload, SseEventFrame } from "@tidaltolabs/agent-protocol";
+import type {
+  AsyncTaskRecord,
+  CanonicalMessage,
+  RunStartedPayload,
+  SseEventFrame,
+  ToolAuditRecord,
+  TurnAuditRecord
+} from "@tidaltolabs/agent-protocol";
 import { AgentClientError, SseStreamInterruptedError } from "./errors.js";
 import { MemorySeqCheckpointStore, type SeqCheckpointStore } from "./seq-store.js";
 import { readSseStream } from "./sse-reader.js";
@@ -30,6 +37,56 @@ export interface ActiveRunResponse {
   lastSeq?: number;
 }
 
+export interface ConversationSummary {
+  conversationUid: string;
+  userId: string | number;
+  principal?: string | null;
+  mode: string;
+  title: string;
+  groupName?: string | null;
+  rollingSummary?: string | null;
+  messageCount: number;
+  metadata?: JsonRecord;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface CreateConversationRequest {
+  conversationUid?: string;
+  mode?: string;
+  title?: string;
+  groupName?: string;
+  metadata?: JsonRecord;
+}
+
+export interface UpdateConversationRequest {
+  title?: string;
+  groupName?: string;
+  rollingSummary?: string;
+  metadata?: JsonRecord;
+}
+
+export interface ConversationDetailResponse {
+  conversation: ConversationSummary;
+  messages: CanonicalMessage[];
+  activeRunId?: string | null;
+}
+
+export interface CapabilitiesResponse {
+  modes: Array<Record<string, unknown>>;
+  capabilities?: Array<Record<string, unknown>>;
+  features?: Record<string, unknown>;
+}
+
+export interface AuditListParams {
+  conversationUid?: string;
+  runId?: string;
+  mode?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export interface StreamReconnectEvent {
   attempt: number;
   afterSeq: number;
@@ -56,6 +113,18 @@ export interface AgentClientOptions {
 }
 
 const TERMINAL_EVENT_SET = new Set(["done", "error"]);
+
+function buildQueryString(params?: Record<string, string | number | undefined | null>): string {
+  if (!params) return "";
+  const search = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") {
+      search.set(k, String(v));
+    }
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0 || signal?.aborted) {
@@ -109,7 +178,8 @@ function parseEnvelopeError(bodyText: string, httpStatus: number): { code: strin
 }
 
 /**
- * 框架无关的无头 Agent 服务端通信客户端，内置 401 刷新重放、一步流式/断流续流与指数退避重连。
+ * 框架无关的无头 Agent 服务端通信客户端：
+ * 内置 401 刷新重放、一步/两步直连流式与断流续流、会话 CRUD、能力探活及标准化审计查询。
  */
 export class AgentClient {
   private readonly baseUrl: string;
@@ -212,7 +282,29 @@ export class AgentClient {
   }
 
   /**
-   * 便捷提交 HITL 人工确认/消歧回执并启动下一轮执行。
+   * 一步直连发起轮次并消费标准 SSE 响应（默认对接 `POST /runs/stream`），支持 401 重放与断线自动续流。
+   */
+  async streamTurnDirect(
+    req: StartTurnRequest,
+    options: StreamRunOptions & { pathname?: string } = {}
+  ): Promise<number> {
+    const { pathname = "/runs/stream", ...streamOpts } = options;
+    return this.streamDirect(
+      pathname,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(req)
+      },
+      {
+        ...streamOpts,
+        conversationUid: streamOpts.conversationUid ?? req.conversationUid
+      }
+    );
+  }
+
+  /**
+   * 便捷提交 HITL 人工确认/消歧/表单回执并启动下一轮执行。
    */
   async submitHitl(
     conversationUid: string,
@@ -225,6 +317,87 @@ export class AgentClient {
       message: extra?.message ?? resolution.selectedOptionId,
       hitlResolution: resolution
     });
+  }
+
+  /**
+   * 列出当前用户的历史会话列表。
+   */
+  async listConversations(params?: {
+    mode?: string;
+    groupName?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ConversationSummary[]> {
+    const qs = buildQueryString(params as Record<string, string | number | undefined>);
+    return this.requestJson<ConversationSummary[]>(`/conversations${qs}`);
+  }
+
+  /**
+   * 新建一条会话。
+   */
+  async createConversation(req: CreateConversationRequest = {}): Promise<ConversationSummary> {
+    return this.requestJson<ConversationSummary>("/conversations", {
+      method: "POST",
+      body: JSON.stringify(req)
+    });
+  }
+
+  /**
+   * 读取指定会话的元信息、全部历史消息（含元数据 turnSnapshot）与当前活跃运行标识。
+   */
+  async getConversationDetail(
+    conversationUid: string,
+    params?: { afterSeq?: number; limit?: number }
+  ): Promise<ConversationDetailResponse> {
+    const qs = buildQueryString(params as Record<string, string | number | undefined>);
+    return this.requestJson<ConversationDetailResponse>(
+      `/conversations/${encodeURIComponent(conversationUid)}${qs}`
+    );
+  }
+
+  /**
+   * 更新会话标题、分组或摘要等元信息。
+   */
+  async updateConversation(
+    conversationUid: string,
+    patch: UpdateConversationRequest
+  ): Promise<ConversationSummary> {
+    return this.requestJson<ConversationSummary>(`/conversations/${encodeURIComponent(conversationUid)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch)
+    });
+  }
+
+  /**
+   * 删除指定会话。
+   */
+  async deleteConversation(conversationUid: string): Promise<{ deleted: boolean }> {
+    return this.requestJson<{ deleted: boolean }>(`/conversations/${encodeURIComponent(conversationUid)}`, {
+      method: "DELETE"
+    });
+  }
+
+  /**
+   * 获取服务端已注册模式、能力插件与特性开关清单。
+   */
+  async getCapabilities(): Promise<CapabilitiesResponse> {
+    return this.requestJson<CapabilitiesResponse>("/capabilities");
+  }
+
+  /**
+   * 查询当前用户可见的轮次遥测审计日志。
+   */
+  async listTurnAudits(params?: Omit<AuditListParams, "runId">): Promise<TurnAuditRecord[]> {
+    const qs = buildQueryString(params as Record<string, string | number | undefined>);
+    return this.requestJson<TurnAuditRecord[]>(`/audits/turns${qs}`);
+  }
+
+  /**
+   * 查询当前用户可见的工具调用与越权拦截审计日志。
+   */
+  async listToolAudits(params?: AuditListParams): Promise<ToolAuditRecord[]> {
+    const qs = buildQueryString(params as Record<string, string | number | undefined>);
+    return this.requestJson<ToolAuditRecord[]>(`/audits/tools${qs}`);
   }
 
   /**
@@ -296,7 +469,7 @@ export class AgentClient {
   }
 
   /**
-   * 一步直连流式接口（如 `POST /chat/stream` 返回 SSE 响应体）：
+   * 一步直连流式接口（如 `POST /runs/stream` 返回 SSE 响应体）：
    * 1. 内置 401 回调续期重放与 HTTP 200 JSON 业务信封拦截；
    * 2. 自动从首帧 `run_started` 捕获 `runId`/`conversationUid` 并持久化 seq 检查点；
    * 3. 若配置 `autoResumeOnDisconnect=true` 且已绑定 `runId`，断流时自动无缝切换 `streamRun` 续流。

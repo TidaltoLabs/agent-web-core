@@ -2,11 +2,17 @@ export {
   AgentClient,
   type ActiveRunResponse,
   type AgentClientOptions,
+  type AuditListParams,
+  type CapabilitiesResponse,
+  type ConversationDetailResponse,
+  type ConversationSummary,
+  type CreateConversationRequest,
   type HitlResolution,
   type StartTurnRequest,
   type StartTurnResponse,
   type StreamReconnectEvent,
-  type StreamRunOptions
+  type StreamRunOptions,
+  type UpdateConversationRequest
 } from "./client.js";
 export { AgentClientError, SseStreamInterruptedError } from "./errors.js";
 export {

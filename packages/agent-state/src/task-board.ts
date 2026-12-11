@@ -7,6 +7,7 @@ import {
   type SseEventFrame,
   type TaskStatus
 } from "@tidaltolabs/agent-protocol";
+import type { SubscribeOptions } from "./turn-controller.js";
 
 export interface TaskBoardFilter {
   status?: TaskStatus | "all";
@@ -97,7 +98,8 @@ function buildState(
 }
 
 /**
- * 异步交付任务空间看板控制器，统一合并 REST 拉取与 SSE 实时事件更新，支持过滤、分页、局部覆盖与完成回调。
+ * 异步交付任务空间看板控制器：
+ * 缓存不可变快照引用（原生兼容 React 18/19 `useSyncExternalStore`），合并 REST 拉取与 SSE 实时事件更新。
  */
 export class TaskBoardController {
   private readonly tasksMap = new Map<string, AsyncTaskRecord>();
@@ -107,6 +109,7 @@ export class TaskBoardController {
   private pageSize = 20;
   private loading = false;
   private error: string | null = null;
+  private state: TaskBoardState;
   private readonly listeners = new Set<TaskBoardListener>();
   private readonly completedCallbacks = new Set<TaskCompletedCallback>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -125,10 +128,7 @@ export class TaskBoardController {
     if (options.onTaskCompleted) {
       this.completedCallbacks.add(options.onTaskCompleted);
     }
-  }
-
-  getState(): TaskBoardState {
-    return buildState(
+    this.state = buildState(
       this.tasksMap,
       this.liveOverrides,
       this.filter,
@@ -138,6 +138,18 @@ export class TaskBoardController {
       this.error
     );
   }
+
+  getState = (): TaskBoardState => this.state;
+
+  subscribe = (listener: TaskBoardListener, options?: SubscribeOptions): (() => void) => {
+    this.listeners.add(listener);
+    if (options?.immediate) {
+      listener(this.state);
+    }
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
 
   /**
    * 订阅任务首次到达 succeeded 终态的通知回调（返回取消订阅函数）。
@@ -198,18 +210,18 @@ export class TaskBoardController {
     this.emit();
   }
 
-  subscribe(listener: TaskBoardListener): () => void {
-    this.listeners.add(listener);
-    listener(this.getState());
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
   private emit(): void {
-    const snap = this.getState();
+    this.state = buildState(
+      this.tasksMap,
+      this.liveOverrides,
+      this.filter,
+      this.page,
+      this.pageSize,
+      this.loading,
+      this.error
+    );
     for (const listener of this.listeners) {
-      listener(snap);
+      listener(this.state);
     }
   }
 
@@ -287,7 +299,7 @@ export class TaskBoardController {
       this.emit();
       if (ACTIVE_STATUSES.has(merged.status)) {
         this.ensureAutoRefreshTimer();
-      } else if (this.getState().activeCount === 0) {
+      } else if (this.state.activeCount === 0) {
         this.clearRefreshTimer();
       }
     }
@@ -304,7 +316,7 @@ export class TaskBoardController {
     if (
       !this.autoRefreshCtx ||
       this.refreshTimer !== null ||
-      this.getState().activeCount === 0 ||
+      this.state.activeCount === 0 ||
       this.consecutiveErrors >= this.autoRefreshCtx.maxConsecutiveErrors
     ) {
       return;
@@ -313,7 +325,7 @@ export class TaskBoardController {
     this.refreshTimer = setInterval(() => {
       void this.refresh(client, conversationUid)
         .then(() => {
-          if (this.getState().activeCount === 0) {
+          if (this.state.activeCount === 0) {
             this.clearRefreshTimer();
           }
         })

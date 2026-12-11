@@ -2,6 +2,16 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [0.4.0] - 2026-12-11
+
+### Added & Changed
+- 对齐 `@tidaltolabs/agent-protocol@^0.4.0`（支持 **18 类标准 SSE v1 事件**）；
+- `@tidaltolabs/agent-client` 新增 `streamTurnDirect()` 一步直连流式调用、`listConversations`/`createConversation`/`getConversationDetail`/`updateConversation`/`deleteConversation`、能力探活 `getCapabilities()` 及标准化审计查询 `listTurnAudits`/`listToolAudits()`；
+- `@tidaltolabs/agent-state`：
+  - **React 18/19 `useSyncExternalStore` 原生兼容**：`TurnController`、`TaskBoardController` 与新增 `ConversationSessionController` 全部缓存不可变 `this.state` 引用（状态未变时严格满足 `Object.is(getState(), getState())`）、实例箭头绑定 `getState`/`subscribe`，且 `subscribe(listener, options?)` 默认不在注册同步栈内立刻触发回调；
+  - 支持第 18 类 `custom_artifact` 事件（`replace`/`merge`/`append`）、`artifactPlaceholders` 悬空清理、`hydrateTurnState(snapshot)` 与 `TurnController.hydrate()` 一键恢复历史轮次、`buildFormHitlResolution()` 动态表单与多选回执构造、`dedupeTurnDeliverables` 扩充 `customArtifacts` 去重；
+  - 新增跨框架多轮会话编排器 `ConversationSessionController` 与 `normalizeConversationTurns()`。
+
 ## [0.3.0] - 2026-12-11
 
 ### Added & Changed

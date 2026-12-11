@@ -1,31 +1,41 @@
 import type { AgentClient, HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
-import type { SseEventFrame } from "@tidaltolabs/agent-protocol";
-import { createInitialTurnState, reduceTurnFrame, type TurnViewState } from "./turn-reducer.js";
+import type { SseEventFrame, TurnSnapshot } from "@tidaltolabs/agent-protocol";
+import {
+  createInitialTurnState,
+  hydrateTurnState,
+  reduceTurnFrame,
+  type TurnViewState
+} from "./turn-reducer.js";
 
 export type TurnStateListener = (state: TurnViewState) => void;
 
+export interface SubscribeOptions {
+  /** 是否在注册订阅时立即同步回调一次当前快照（React `useSyncExternalStore` 请保持默认 false） */
+  immediate?: boolean;
+}
+
 /**
  * 零框架依赖的单轮交互状态控制器：
- * 支持事件订阅、SSE 流驱动、刷新恢复，以及思考/步骤卡片展开与折叠控制。
+ * 支持不可变引用缓存（原生兼容 React 18/19 `useSyncExternalStore`）、事件订阅、SSE 流驱动、历史水合及卡片折叠控制。
  */
 export class TurnController {
   private state: TurnViewState = createInitialTurnState();
   private readonly listeners = new Set<TurnStateListener>();
 
-  getState(): TurnViewState {
-    return this.state;
-  }
+  getState = (): TurnViewState => this.state;
 
-  subscribe(listener: TurnStateListener): () => void {
+  subscribe = (listener: TurnStateListener, options?: SubscribeOptions): (() => void) => {
     this.listeners.add(listener);
-    listener(this.state);
+    if (options?.immediate) {
+      listener(this.state);
+    }
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
   private setState(next: TurnViewState): void {
-    if (next === this.state) {
+    if (Object.is(next, this.state)) {
       return;
     }
     this.state = next;
@@ -39,6 +49,13 @@ export class TurnController {
    */
   reset(): void {
     this.setState(createInitialTurnState());
+  }
+
+  /**
+   * 从服务端持久化 `TurnSnapshot` 一键水合恢复单轮状态。
+   */
+  hydrate(snapshot: TurnSnapshot): void {
+    this.setState(hydrateTurnState(snapshot));
   }
 
   /**
@@ -99,6 +116,30 @@ export class TurnController {
       selectedOptionId,
       approved: inferredApproved,
       ...(payload !== undefined ? { payload } : {})
+    };
+  }
+
+  /**
+   * 根据当前挂起的结构化动态表单或增强多选 HITL 请求构造标准回执。
+   */
+  buildFormHitlResolution(
+    values: Record<string, unknown>,
+    selectedOptionIds?: string[],
+    approved?: boolean
+  ): HitlResolution | null {
+    const pending = this.state.pendingHitl;
+    if (!pending) {
+      return null;
+    }
+    const primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
+    return {
+      requestId: pending.requestId,
+      selectedOptionId: primaryOptionId,
+      approved: approved ?? true,
+      payload: {
+        values: { ...values },
+        ...(selectedOptionIds ? { selectedOptionIds: [...selectedOptionIds] } : {})
+      }
     };
   }
 

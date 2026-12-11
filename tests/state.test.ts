@@ -18,7 +18,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
   it("完整归约 13 类 SSE 事件并处理思考自动收起、Subagent 嵌套、悬空占位符剔除", () => {
     const ctrl = new TurnController();
     const snapshots: number[] = [];
-    const unsub = ctrl.subscribe((s) => snapshots.push(s.lastSeq));
+    const unsub = ctrl.subscribe((s) => snapshots.push(s.lastSeq), { immediate: true });
 
     ctrl.applyFrame(makeFrame("run_started", { seq: 1, runId: "r1", conversationUid: "c1", mode: "assistant" }));
     ctrl.applyFrame(makeFrame("thinking_delta", { seq: 2, delta: "先检索指标定义..." }));
@@ -269,7 +269,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     // TaskBoardController subscribe、直接收到 async_task_updated 及 cancelTask=false 分支
     const board2 = new TaskBoardController();
     const counts: number[] = [];
-    const unsubBoard = board2.subscribe((s) => counts.push(s.activeCount));
+    const unsubBoard = board2.subscribe((s) => counts.push(s.activeCount), { immediate: true });
     board2.applyFrame(
       makeFrame("async_task_updated", {
         seq: 1,

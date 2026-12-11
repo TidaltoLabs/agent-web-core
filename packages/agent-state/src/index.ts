@@ -1,4 +1,12 @@
 export {
+  ConversationSessionController,
+  normalizeConversationTurns,
+  type ConversationSessionListener,
+  type ConversationSessionOptions,
+  type ConversationSessionState,
+  type SessionTurnItem
+} from "./conversation-session.js";
+export {
   createFrameBatcher,
   type FrameBatcher,
   type FrameBatcherOptions
@@ -7,15 +15,18 @@ export {
   TaskBoardController,
   type TaskBoardFilter,
   type TaskBoardListener,
-  type TaskBoardState
+  type TaskBoardState,
+  type TaskCompletedCallback
 } from "./task-board.js";
-export { TurnController, type TurnStateListener } from "./turn-controller.js";
+export { TurnController, type SubscribeOptions, type TurnStateListener } from "./turn-controller.js";
 export {
   createInitialTurnState,
   dedupeTurnDeliverables,
+  hydrateTurnState,
   reduceTurnFrame,
   type ChartArtifactView,
   type ContextCompactedView,
+  type CustomArtifactView,
   type DeliverableDedupeResult,
   type EvidenceTableView,
   type StepCardView,

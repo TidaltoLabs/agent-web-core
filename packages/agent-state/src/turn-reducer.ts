@@ -1,7 +1,10 @@
 import {
+  extractArtifactPlaceholders,
   extractChartPlaceholders,
   mergeTaskRecord,
+  stripDanglingArtifactPlaceholders,
   stripDanglingChartPlaceholders,
+  type ArtifactPlaceholder,
   type AsyncTaskCreatedPayload,
   type AsyncTaskRecord,
   type AsyncTaskUpdatedPayload,
@@ -9,6 +12,8 @@ import {
   type ContentDeltaPayload,
   type ContentResetPayload,
   type ContextCompactedPayload,
+  type CustomArtifactPayload,
+  type CustomArtifactRecord,
   type DonePayload,
   type ErrorPayload,
   type EvidenceMetaPayload,
@@ -21,7 +26,8 @@ import {
   type StepRetryPayload,
   type StepStartPayload,
   type SubagentStepPayload,
-  type ThinkingDeltaPayload
+  type ThinkingDeltaPayload,
+  type TurnSnapshot
 } from "@tidaltolabs/agent-protocol";
 
 export type TurnPhaseStatus =
@@ -92,6 +98,15 @@ export interface ChartArtifactView {
   diagramCode?: string | null;
 }
 
+export interface CustomArtifactView {
+  artifactId: string;
+  artifactType: string;
+  title: string;
+  data: Record<string, unknown>;
+  schemaVersion?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
 export interface EvidenceTableView {
   tableId: string;
   title: string;
@@ -127,7 +142,10 @@ export interface TurnViewState {
   content: string;
   cleanContent: string;
   chartPlaceholders: string[];
+  artifactPlaceholders: ArtifactPlaceholder[];
   chartsById: Record<string, ChartArtifactView>;
+  customArtifactsById: Record<string, CustomArtifactView>;
+  customArtifacts: CustomArtifactView[];
   contextCompacted: ContextCompactedView | null;
   evidenceTables: EvidenceTableView[];
   citations: Array<Record<string, unknown>>;
@@ -165,7 +183,10 @@ export function createInitialTurnState(): TurnViewState {
     content: "",
     cleanContent: "",
     chartPlaceholders: [],
+    artifactPlaceholders: [],
     chartsById: {},
+    customArtifactsById: {},
+    customArtifacts: [],
     contextCompacted: null,
     evidenceTables: [],
     citations: [],
@@ -179,6 +200,57 @@ export function createInitialTurnState(): TurnViewState {
     telemetry: null,
     error: null
   };
+}
+
+function mergeCustomArtifactView(
+  existing: CustomArtifactView | undefined,
+  payload: CustomArtifactPayload
+): CustomArtifactView {
+  const incomingData = { ...(payload.data ?? {}) };
+  if (!existing || payload.mode === "replace") {
+    return {
+      artifactId: payload.artifactId,
+      artifactType: payload.artifactType,
+      title: payload.title || existing?.title || "",
+      data: incomingData,
+      schemaVersion: payload.schemaVersion ?? existing?.schemaVersion ?? null,
+      metadata: { ...(existing?.metadata ?? {}), ...(payload.metadata ?? {}) }
+    };
+  }
+
+  const nextData: Record<string, unknown> = { ...existing.data };
+  if (payload.mode === "merge") {
+    Object.assign(nextData, incomingData);
+  } else if (payload.mode === "append") {
+    for (const [k, v] of Object.entries(incomingData)) {
+      const prevVal = nextData[k];
+      if (Array.isArray(prevVal) && Array.isArray(v)) {
+        nextData[k] = [...prevVal, ...v];
+      } else if (typeof prevVal === "string" && typeof v === "string") {
+        nextData[k] = prevVal + v;
+      } else {
+        nextData[k] = v;
+      }
+    }
+  }
+
+  return {
+    artifactId: payload.artifactId,
+    artifactType: payload.artifactType || existing.artifactType,
+    title: payload.title || existing.title,
+    data: nextData,
+    schemaVersion: payload.schemaVersion ?? existing.schemaVersion ?? null,
+    metadata: { ...(existing.metadata ?? {}), ...(payload.metadata ?? {}) }
+  };
+}
+
+function collectValidArtifactKeys(byId: Record<string, CustomArtifactView>): Set<string> {
+  const keys = new Set<string>();
+  for (const art of Object.values(byId)) {
+    keys.add(art.artifactId);
+    keys.add(`${art.artifactType}:${art.artifactId}`);
+  }
+  return keys;
 }
 
 /**
@@ -217,7 +289,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         status: state.status === "idle" ? "streaming" : state.status,
         thinking: {
           text: state.thinking.text + p.delta,
-          // 流式思考阶段默认保持展开，若收到 done 标志或已自动收起则尊重状态
           collapsed: collapsedByDone ? true : state.thinking.autoCollapsed ? state.thinking.collapsed : false,
           autoCollapsed: collapsedByDone ? true : state.thinking.autoCollapsed,
           elapsedMs: p.elapsedMs ?? state.thinking.elapsedMs ?? 0
@@ -228,7 +299,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
     case "content_delta": {
       const p = frame.payload as ContentDeltaPayload;
       const content = state.content + p.delta;
-      // 收到正文首个增量字符时自动收起思考面板（仅首次触发，尊重后续用户手动切换）
       const shouldAutoCollapse = state.thinking.text.length > 0 && !state.thinking.autoCollapsed;
       return {
         ...nextBase,
@@ -236,6 +306,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         content,
         cleanContent: content,
         chartPlaceholders: extractChartPlaceholders(content),
+        artifactPlaceholders: extractArtifactPlaceholders(content),
         thinking: shouldAutoCollapse
           ? {
               ...state.thinking,
@@ -252,7 +323,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         ...nextBase,
         content: "",
         cleanContent: "",
-        chartPlaceholders: []
+        chartPlaceholders: [],
+        artifactPlaceholders: []
       };
     }
 
@@ -371,7 +443,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                 : s.subagentSteps.map((sub, i) => (i === subIdx ? subItem : sub));
             return {
               ...s,
-              // 有子代理执行时自动展开父步骤卡片方便观测进度
               expanded: true,
               subagentSteps: nextSubs
             };
@@ -404,6 +475,20 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
             diagramCode: p.diagramCode ?? null
           }
         }
+      };
+    }
+
+    case "custom_artifact": {
+      const p = frame.payload as CustomArtifactPayload;
+      const nextArtifact = mergeCustomArtifactView(state.customArtifactsById[p.artifactId], p);
+      const nextMap: Record<string, CustomArtifactView> = {
+        ...state.customArtifactsById,
+        [p.artifactId]: nextArtifact
+      };
+      return {
+        ...nextBase,
+        customArtifactsById: nextMap,
+        customArtifacts: Object.values(nextMap)
       };
     }
 
@@ -454,6 +539,10 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           prompt: p.prompt,
           entityType: p.entityType ?? null,
           options: p.options,
+          multiSelect: p.multiSelect,
+          fields: p.fields,
+          initialValues: p.initialValues,
+          submitLabel: p.submitLabel,
           metadata: p.metadata
         }
       };
@@ -501,8 +590,10 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "done": {
       const p = frame.payload as DonePayload;
-      const knownIds = Object.keys(state.chartsById);
-      const cleaned = stripDanglingChartPlaceholders(state.content, knownIds);
+      const knownChartIds = Object.keys(state.chartsById);
+      const validArtifactKeys = collectValidArtifactKeys(state.customArtifactsById);
+      const withoutDeadCharts = stripDanglingChartPlaceholders(state.content, knownChartIds);
+      const cleaned = stripDanglingArtifactPlaceholders(withoutDeadCharts, validArtifactKeys);
       let nextStatus: TurnPhaseStatus = "completed";
       if (p.finishReason === "cancelled") {
         nextStatus = "cancelled";
@@ -518,6 +609,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         finishReasonDetail: p.reasonDetail ?? state.finishReasonDetail,
         cleanContent: cleaned,
         chartPlaceholders: extractChartPlaceholders(cleaned),
+        artifactPlaceholders: extractArtifactPlaceholders(cleaned),
         totalMs: p.totalMs ?? state.totalMs,
         totalSteps: p.totalSteps ?? state.totalSteps,
         usage: p.usage,
@@ -544,22 +636,170 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
   }
 }
 
+/**
+ * 将持久化历史中的 `TurnSnapshot` 1:1 完整水合还原为前端可读可交互的 `TurnViewState`。
+ */
+export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
+  const chartsById: Record<string, ChartArtifactView> = {};
+  for (const ch of snapshot.charts ?? []) {
+    const cid = String(ch.chartId ?? "");
+    if (!cid) continue;
+    chartsById[cid] = {
+      chartId: cid,
+      chartType: String(ch.chartType ?? "bar"),
+      title: String(ch.title ?? ""),
+      option: (ch.option as Record<string, unknown>) ?? {},
+      diagramCode: (ch.diagramCode as string | null | undefined) ?? null
+    };
+  }
+
+  const customArtifactsById: Record<string, CustomArtifactView> = {};
+  const customArtifacts: CustomArtifactView[] = [];
+  for (const art of snapshot.customArtifacts ?? []) {
+    const item: CustomArtifactView = {
+      artifactId: art.artifactId,
+      artifactType: art.artifactType,
+      title: art.title ?? "",
+      data: { ...(art.data ?? {}) },
+      schemaVersion: art.schemaVersion ?? null,
+      metadata: art.metadata ? { ...art.metadata } : undefined
+    };
+    customArtifactsById[art.artifactId] = item;
+    customArtifacts.push(item);
+  }
+
+  const evidenceTables: EvidenceTableView[] = (snapshot.evidenceTables ?? []).map((tbl) => {
+    const sc = (tbl.scopeCode ?? tbl.spaceCode ?? null) as string | null;
+    const sn = (tbl.scopeName ?? tbl.spaceName ?? null) as string | null;
+    return {
+      tableId: String(tbl.tableId ?? ""),
+      title: String(tbl.title ?? ""),
+      columns: Array.isArray(tbl.columns) ? tbl.columns.map(String) : [],
+      rows: Array.isArray(tbl.rows) ? (tbl.rows as Array<Record<string, unknown> | unknown[]>) : [],
+      totalRows: Number(tbl.totalRows ?? 0),
+      truncated: Boolean(tbl.truncated ?? false),
+      exportTicket: (tbl.exportTicket as string | null | undefined) ?? null,
+      scopeCode: sc,
+      scopeName: sn,
+      spaceCode: sc,
+      spaceName: sn,
+      maskedColumns: Array.isArray(tbl.maskedColumns) ? tbl.maskedColumns.map(String) : []
+    };
+  });
+
+  const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => ({
+    stepId: s.stepId,
+    toolName: s.toolName,
+    title: s.title,
+    stage: s.stage ?? null,
+    stepIndex: s.stepIndex ?? null,
+    phase: s.phase ?? null,
+    category: s.category ?? null,
+    argsSummary: s.argsSummary ?? null,
+    resultSummary: s.resultSummary ?? null,
+    masked: s.masked ?? false,
+    ok: s.ok ?? (s.status === "ok" || s.status === "cached"),
+    status: s.status,
+    latencyMs: s.latencyMs,
+    summary: s.summary ?? null,
+    errorCode: s.errorCode ?? null,
+    expanded: false,
+    retries: (s.retries ?? []).map((r) => ({
+      attempt: r.attempt,
+      maxAttempts: r.maxAttempts,
+      reasonCode: r.reasonCode,
+      reasonText: r.reasonText ?? "",
+      fixHint: r.fixHint ?? ""
+    })),
+    subagentSteps: (s.subagentSteps ?? []).map((sub) => ({
+      stepId: sub.stepId,
+      subagentId: sub.subagentId,
+      subagentTitle: sub.subagentTitle,
+      title: sub.title,
+      status: sub.status,
+      summary: sub.summary ?? null
+    }))
+  }));
+
+  const tasks: Record<string, AsyncTaskRecord> = {};
+  for (const t of snapshot.tasks ?? []) {
+    tasks[t.taskUid] = t;
+  }
+
+  const rawContent = snapshot.content ?? "";
+  const cleanContent = snapshot.cleanContent || rawContent;
+  const errObj = snapshot.error as Record<string, unknown> | null | undefined;
+  const ctxCmp = snapshot.contextCompacted as Record<string, unknown> | null | undefined;
+
+  return {
+    runId: snapshot.runId || null,
+    conversationUid: snapshot.conversationUid || null,
+    mode: snapshot.mode || null,
+    resumedFromSeq: null,
+    lastSeq: 0,
+    status: snapshot.status,
+    finishReason: (snapshot.finishReason as DonePayload["finishReason"] | null) ?? null,
+    finishReasonDetail: snapshot.reasonDetail ?? null,
+    thinking: {
+      text: snapshot.thinkingText ?? "",
+      collapsed: (snapshot.thinkingText ?? "").length > 0,
+      autoCollapsed: (snapshot.thinkingText ?? "").length > 0,
+      elapsedMs: snapshot.thinkingElapsedMs ?? 0
+    },
+    steps,
+    content: rawContent,
+    cleanContent,
+    chartPlaceholders: extractChartPlaceholders(cleanContent),
+    artifactPlaceholders: extractArtifactPlaceholders(cleanContent),
+    chartsById,
+    customArtifactsById,
+    customArtifacts,
+    contextCompacted: ctxCmp
+      ? {
+          beforeTokens: Number(ctxCmp.beforeTokens ?? 0),
+          afterTokens: Number(ctxCmp.afterTokens ?? 0),
+          keptMessages: Number(ctxCmp.keptMessages ?? 0)
+        }
+      : null,
+    evidenceTables,
+    citations: snapshot.citations ?? [],
+    sqlTrace: snapshot.sqlTrace ?? null,
+    evidenceMeta: snapshot.evidenceMeta ?? {},
+    pendingHitl: snapshot.pendingHitl ?? null,
+    tasks,
+    totalMs: snapshot.totalMs ?? null,
+    totalSteps: snapshot.totalSteps ?? null,
+    usage: snapshot.usage ?? {},
+    telemetry: snapshot.telemetry ?? null,
+    error: errObj
+      ? {
+          errorCode: String(errObj.errorCode ?? "ERROR"),
+          message: String(errObj.message ?? ""),
+          retryable: Boolean(errObj.retryable ?? false)
+        }
+      : null
+  };
+}
+
 export interface DeliverableDedupeResult {
   charts: ChartArtifactView[];
+  customArtifacts: CustomArtifactView[];
   evidenceTables: EvidenceTableView[];
 }
 
 /**
- * 对多轮对话历史或报告产物集合中的图表与证据表执行按标识保序去重（后者覆盖同名旧版本）。
+ * 对多轮对话历史或报告产物集合中的图表、自定义交付物与证据表执行按标识保序去重（后者覆盖同名旧版本）。
  */
 export function dedupeTurnDeliverables(
   turns: ReadonlyArray<
-    Pick<Partial<TurnViewState>, "chartsById" | "evidenceTables"> & {
+    Pick<Partial<TurnViewState>, "chartsById" | "customArtifactsById" | "customArtifacts" | "evidenceTables"> & {
       charts?: ReadonlyArray<ChartArtifactView>;
+      snapshot?: Pick<TurnSnapshot, "customArtifacts" | "charts" | "evidenceTables"> | null;
     }
   >
 ): DeliverableDedupeResult {
   const chartsMap = new Map<string, ChartArtifactView>();
+  const customMap = new Map<string, CustomArtifactView>();
   const tablesMap = new Map<string, EvidenceTableView>();
   for (const turn of turns) {
     if (turn.chartsById) {
@@ -572,14 +812,54 @@ export function dedupeTurnDeliverables(
         chartsMap.set(chart.chartId, chart);
       }
     }
+    if (turn.customArtifactsById) {
+      for (const art of Object.values(turn.customArtifactsById)) {
+        customMap.set(art.artifactId, art);
+      }
+    }
+    if (turn.customArtifacts) {
+      for (const art of turn.customArtifacts) {
+        customMap.set(art.artifactId, art);
+      }
+    }
     if (turn.evidenceTables) {
       for (const tbl of turn.evidenceTables) {
+        tablesMap.set(tbl.tableId, tbl);
+      }
+    }
+    if (turn.snapshot) {
+      const hydrated = hydrateTurnState({
+        runId: "",
+        conversationUid: "",
+        mode: "default",
+        status: "completed",
+        thinkingText: "",
+        thinkingElapsedMs: 0,
+        content: "",
+        cleanContent: "",
+        steps: [],
+        charts: turn.snapshot.charts ?? [],
+        customArtifacts: (turn.snapshot.customArtifacts ?? []) as CustomArtifactRecord[],
+        evidenceTables: turn.snapshot.evidenceTables ?? [],
+        citations: [],
+        evidenceMeta: {},
+        tasks: [],
+        usage: {}
+      });
+      for (const chart of Object.values(hydrated.chartsById)) {
+        chartsMap.set(chart.chartId, chart);
+      }
+      for (const art of hydrated.customArtifacts) {
+        customMap.set(art.artifactId, art);
+      }
+      for (const tbl of hydrated.evidenceTables) {
         tablesMap.set(tbl.tableId, tbl);
       }
     }
   }
   return {
     charts: Array.from(chartsMap.values()),
+    customArtifacts: Array.from(customMap.values()),
     evidenceTables: Array.from(tablesMap.values())
   };
 }
