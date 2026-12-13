@@ -3,7 +3,8 @@ import type {
   ConversationSummary,
   CreateConversationRequest,
   HitlResolution,
-  StartTurnRequest
+  StartTurnRequest,
+  StreamReconnectEvent
 } from "@tidaltolabs/agent-client";
 import type {
   ArtifactRefBlock,
@@ -49,6 +50,7 @@ export interface ConversationSessionOptions {
   taskBoard?: TaskBoardController;
   batchFrames?: boolean;
   onFrame?: (frame: SseEventFrame) => void;
+  onReconnect?: (info: StreamReconnectEvent) => void;
 }
 
 /**
@@ -59,12 +61,14 @@ export function normalizeConversationTurns(messages: readonly CanonicalMessage[]
   const turns: SessionTurnItem[] = [];
   for (let idx = 0; idx < messages.length; idx += 1) {
     const msg = messages[idx]!;
-    if (msg.role === "tool") {
+    if (msg.role === "tool" || msg.metadata?.intermediateStep === true) {
       continue;
     }
     const textParts: string[] = [];
     const thinkParts: string[] = [];
     const artifactRefs: ArtifactRefBlock[] = [];
+    let hasToolCall = false;
+    let hasMedia = false;
     for (const blk of msg.blocks ?? []) {
       if (blk.type === "text") {
         textParts.push((blk as TextBlock).text);
@@ -72,16 +76,32 @@ export function normalizeConversationTurns(messages: readonly CanonicalMessage[]
         thinkParts.push((blk as ThinkingBlock).thinking);
       } else if (blk.type === "artifact_ref") {
         artifactRefs.push(blk as ArtifactRefBlock);
+      } else if (blk.type === "image") {
+        hasMedia = true;
+      } else if (blk.type === "tool_call") {
+        hasToolCall = true;
       }
     }
     const plainText = textParts.join("").trim();
+    const thinkText = thinkParts.join("\n").trim();
     const rawSnapshot = msg.metadata?.turnSnapshot as TurnSnapshot | undefined;
+    const hasSnapshot = Boolean(msg.role === "assistant" && rawSnapshot && typeof rawSnapshot === "object");
+    if (
+      msg.role === "assistant" &&
+      !hasSnapshot &&
+      hasToolCall &&
+      plainText.length === 0 &&
+      thinkText.length === 0 &&
+      artifactRefs.length === 0 &&
+      !hasMedia
+    ) {
+      continue;
+    }
     let view: TurnViewState;
-    if (msg.role === "assistant" && rawSnapshot && typeof rawSnapshot === "object") {
+    if (hasSnapshot && rawSnapshot) {
       view = hydrateTurnState(rawSnapshot);
     } else {
       const base = createInitialTurnState();
-      const thinkText = thinkParts.join("\n").trim();
       view = {
         ...base,
         status: msg.role === "assistant" ? "completed" : "idle",
@@ -117,9 +137,12 @@ export class ConversationSessionController {
   private readonly taskBoard?: TaskBoardController;
   private readonly batchFrames: boolean;
   private readonly externalOnFrame?: (frame: SseEventFrame) => void;
+  private readonly externalOnReconnect?: (info: StreamReconnectEvent) => void;
   public readonly turnController = new TurnController();
   private batcher: FrameBatcher | null = null;
   private abortController: AbortController | null = null;
+  private opEpoch = 0;
+  private disposed = false;
   private readonly listeners = new Set<ConversationSessionListener>();
   private unsubTurn: (() => void) | null = null;
 
@@ -130,6 +153,7 @@ export class ConversationSessionController {
     this.taskBoard = options.taskBoard;
     this.batchFrames = options.batchFrames ?? false;
     this.externalOnFrame = options.onFrame;
+    this.externalOnReconnect = options.onReconnect;
     this.state = {
       conversations: [],
       currentConversationUid: null,
@@ -187,9 +211,7 @@ export class ConversationSessionController {
     if (this.batchFrames) {
       if (!this.batcher) {
         this.batcher = createFrameBatcher((batch) => {
-          for (const item of batch) {
-            this.turnController.applyFrame(item);
-          }
+          this.turnController.applyFrames(batch);
         });
       }
       this.batcher.push(frame);
@@ -220,6 +242,7 @@ export class ConversationSessionController {
    * 创建新会话并设为当前激活会话。
    */
   async createConversation(req: CreateConversationRequest = {}): Promise<ConversationSummary> {
+    const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     const created = await this.client.createConversation({
       mode: req.mode ?? this.state.mode,
@@ -228,6 +251,9 @@ export class ConversationSessionController {
       conversationUid: req.conversationUid,
       metadata: req.metadata
     });
+    if (this.disposed || epoch !== this.opEpoch) {
+      return created;
+    }
     this.turnController.reset();
     this.patchState({
       conversations: [created, ...this.state.conversations.filter((c) => c.conversationUid !== created.conversationUid)],
@@ -246,6 +272,7 @@ export class ConversationSessionController {
    * 选中会话、水合完整历史轮次并自动探测未结束的活跃运行实现断点续流。
    */
   async selectConversation(conversationUid: string): Promise<void> {
+    const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     this.turnController.reset();
     this.patchState({
@@ -255,6 +282,9 @@ export class ConversationSessionController {
     });
     try {
       const detail = await this.client.getConversationDetail(conversationUid);
+      if (this.disposed || epoch !== this.opEpoch) {
+        return;
+      }
       const turns = normalizeConversationTurns(detail.messages);
       this.patchState({
         currentConversationUid: detail.conversation.conversationUid,
@@ -265,14 +295,24 @@ export class ConversationSessionController {
         loadingMessages: false
       });
       if (detail.activeRunId) {
-        this.abortController = new AbortController();
+        const ac = new AbortController();
+        this.abortController = ac;
         this.patchState({ streaming: true });
+        // turnController 已在切换会话时 reset()，冷启动必须从 afterSeq=0 回放全部已缓存帧
         await this.client.resumeConversation(conversationUid, {
-          signal: this.abortController.signal,
-          onFrame: this.handleIncomingFrame
+          afterSeq: 0,
+          signal: ac.signal,
+          onFrame: this.handleIncomingFrame,
+          onReconnect: this.externalOnReconnect
         });
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return;
+        }
         this.batcher?.flush();
         const refreshed = await this.client.getConversationDetail(conversationUid);
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return;
+        }
         this.patchState({
           currentConversation: refreshed.conversation,
           turns: normalizeConversationTurns(refreshed.messages),
@@ -281,6 +321,9 @@ export class ConversationSessionController {
         });
       }
     } catch (err) {
+      if (this.disposed || epoch !== this.opEpoch) {
+        return;
+      }
       if ((err as Error)?.name === "AbortError") {
         this.patchState({ loadingMessages: false, streaming: false });
         return;
@@ -308,6 +351,7 @@ export class ConversationSessionController {
       directPathname?: string;
     } = {}
   ): Promise<string> {
+    const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     const targetMode = options.mode ?? this.state.mode;
     const targetCid = options.conversationUid ?? this.state.currentConversationUid ?? undefined;
@@ -326,7 +370,8 @@ export class ConversationSessionController {
       error: null
     });
 
-    this.abortController = new AbortController();
+    const ac = new AbortController();
+    this.abortController = ac;
     const req: StartTurnRequest = {
       message,
       mode: targetMode,
@@ -340,13 +385,22 @@ export class ConversationSessionController {
       if (options.directStream) {
         await this.client.streamTurnDirect(req, {
           pathname: options.directPathname,
-          signal: this.abortController.signal,
+          signal: ac.signal,
           autoResumeOnDisconnect: true,
-          onFrame: this.handleIncomingFrame
+          onFrame: this.handleIncomingFrame,
+          onReconnect: this.externalOnReconnect
         });
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return resolvedCid;
+        }
+        // 先冲刷批处理器，确保 run_started 已写入 turnController 后再解析 conversationUid
+        this.batcher?.flush();
         resolvedCid = this.turnController.getState().conversationUid ?? resolvedCid;
       } else {
         const started = await this.client.startTurn(req);
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return started.conversationUid;
+        }
         resolvedCid = started.conversationUid;
         this.patchState({
           currentConversationUid: resolvedCid,
@@ -354,14 +408,21 @@ export class ConversationSessionController {
         });
         await this.client.streamRun(started.runId, {
           conversationUid: resolvedCid,
-          signal: this.abortController.signal,
-          onFrame: this.handleIncomingFrame
+          signal: ac.signal,
+          onFrame: this.handleIncomingFrame,
+          onReconnect: this.externalOnReconnect
         });
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return resolvedCid;
+        }
+        this.batcher?.flush();
       }
-      this.batcher?.flush();
 
       if (resolvedCid) {
         const detail = await this.client.getConversationDetail(resolvedCid);
+        if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
+          return resolvedCid;
+        }
         const mergedConvs = [
           detail.conversation,
           ...this.state.conversations.filter((c) => c.conversationUid !== resolvedCid)
@@ -379,6 +440,13 @@ export class ConversationSessionController {
       }
       return resolvedCid;
     } catch (err) {
+      if (this.disposed || epoch !== this.opEpoch) {
+        return targetCid ?? this.state.currentConversationUid ?? "";
+      }
+      if ((err as Error)?.name === "AbortError") {
+        this.patchState({ streaming: false });
+        return targetCid ?? this.state.currentConversationUid ?? "";
+      }
       this.patchState({
         streaming: false,
         error: err instanceof Error ? err.message : String(err)
@@ -400,6 +468,7 @@ export class ConversationSessionController {
    * 请求取消当前正在进行的流式执行。
    */
   async cancelActiveRun(): Promise<boolean> {
+    this.opEpoch += 1;
     const runId = this.state.activeRunId ?? this.turnController.getState().runId;
     this.cancelStreamHandle();
     this.patchState({ streaming: false });
@@ -420,6 +489,8 @@ export class ConversationSessionController {
    * 销毁内部订阅与未完成的网络请求。
    */
   dispose(): void {
+    this.disposed = true;
+    this.opEpoch += 1;
     this.cancelStreamHandle();
     this.unsubTurn?.();
     this.unsubTurn = null;

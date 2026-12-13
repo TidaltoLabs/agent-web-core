@@ -41,7 +41,8 @@ export function drainSseBuffer(buffer: string): { frames: RawSseFrame[]; rest: s
       } else if (line.startsWith("event:")) {
         eventName = line.slice(6).trim() || "message";
       } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
+        const rawData = line.slice(5);
+        dataLines.push(rawData.startsWith(" ") ? rawData.slice(1) : rawData);
       }
     }
 
@@ -91,6 +92,16 @@ export async function* readSseStream(
   const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   try {
     while (true) {
@@ -98,7 +109,7 @@ export async function* readSseStream(
         return;
       }
       const { value, done } = await reader.read();
-      if (done) {
+      if (done || signal?.aborted) {
         break;
       }
       buffer += decoder.decode(value, { stream: true });
@@ -110,13 +121,22 @@ export async function* readSseStream(
     }
 
     buffer += decoder.decode();
-    if (buffer.trim().length > 0) {
+    if (!signal?.aborted && buffer.trim().length > 0) {
       const { frames } = drainSseBuffer(`${buffer}\n\n`);
       for (const raw of frames) {
-        yield parseRawSseFrame(raw);
+        try {
+          yield parseRawSseFrame(raw);
+        } catch (err) {
+          if (err instanceof AgentClientError && err.code === "SSE_FRAME_INVALID") {
+            // EOF 处残留的截断半包静默丢弃，交由上层 consumeSseResponse 抛出 SseStreamInterruptedError 触发断点续流
+            break;
+          }
+          throw err;
+        }
       }
     }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     try {
       await reader.cancel();
     } catch {

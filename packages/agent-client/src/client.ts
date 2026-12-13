@@ -154,15 +154,24 @@ function parseEnvelopeError(bodyText: string, httpStatus: number): { code: strin
   let statusCode = fallbackStatus;
   if (bodyText) {
     try {
-      const json = JSON.parse(bodyText) as { code?: number | string; message?: string; detail?: string };
-      if (json.code !== undefined) {
-        code = String(json.code);
-        if (typeof json.code === "number" && Number.isFinite(json.code)) {
-          statusCode = json.code;
+      const json = JSON.parse(bodyText) as {
+        code?: number | string;
+        message?: string;
+        detail?: string | { code?: number | string; message?: string };
+      };
+      const detailObj =
+        json.detail && typeof json.detail === "object" && !Array.isArray(json.detail) ? json.detail : null;
+      const rawCode = json.code ?? detailObj?.code;
+      if (rawCode !== undefined) {
+        code = String(rawCode);
+        if (typeof rawCode === "number" && Number.isFinite(rawCode)) {
+          statusCode = rawCode;
         }
       }
-      if (json.message || json.detail) {
-        message = String(json.message || json.detail);
+      const rawMsg =
+        json.message || detailObj?.message || (typeof json.detail === "string" ? json.detail : undefined);
+      if (rawMsg) {
+        message = String(rawMsg);
       } else {
         message = `${message}: ${bodyText}`;
       }
@@ -231,11 +240,23 @@ export class AgentClient {
     defaultHeaders: Record<string, string> = {}
   ): Promise<Response> {
     const url = this.buildUrl(pathname);
-    const makeHeaders = async () =>
-      this.resolveHeaders({
-        ...defaultHeaders,
-        ...(init.headers as Record<string, string> | undefined)
-      });
+    const makeHeaders = async (): Promise<Record<string, string>> => {
+      const extra: Record<string, string> = { ...defaultHeaders };
+      if (init.headers) {
+        if (init.headers instanceof Headers) {
+          init.headers.forEach((val, key) => {
+            extra[key] = val;
+          });
+        } else if (Array.isArray(init.headers)) {
+          for (const [key, val] of init.headers) {
+            extra[key] = val;
+          }
+        } else {
+          Object.assign(extra, init.headers);
+        }
+      }
+      return this.resolveHeaders(extra);
+    };
 
     let resp = await this.resolveFetch()(url, {
       ...init,
@@ -256,7 +277,7 @@ export class AgentClient {
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
       const parsed = parseEnvelopeError(text, resp.status);
-      throw new AgentClientError("HTTP_ERROR", parsed.message, {
+      throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
         status: resp.status,
         retryable: parsed.retryable
       });
@@ -496,6 +517,7 @@ export class AgentClient {
       return await this.consumeSseResponse(resp, state, options);
     } catch (err) {
       if (
+        this.maxRetries > 0 &&
         options.autoResumeOnDisconnect &&
         err instanceof SseStreamInterruptedError &&
         state.runId &&
@@ -506,11 +528,15 @@ export class AgentClient {
           afterSeq: state.cursor,
           reason: err.message
         });
-        return this.streamRun(state.runId, {
-          ...options,
-          conversationUid: state.conversationUid,
-          afterSeq: state.cursor
-        });
+        return this._streamRunInternal(
+          state.runId,
+          {
+            ...options,
+            conversationUid: state.conversationUid,
+            afterSeq: state.cursor
+          },
+          1
+        );
       }
       throw err;
     }
@@ -523,19 +549,28 @@ export class AgentClient {
    * 3. 收到终态帧后自动清理活跃检查点。
    */
   async streamRun(runId: string, options: StreamRunOptions = {}): Promise<number> {
+    return this._streamRunInternal(runId, options, 0);
+  }
+
+  private async _streamRunInternal(
+    runId: string,
+    options: StreamRunOptions,
+    initialAttempt: number
+  ): Promise<number> {
     const existing = this.seqStore.getRunCheckpoint(runId);
     const state = {
       runId,
       conversationUid: options.conversationUid ?? existing?.conversationUid,
       cursor: options.afterSeq ?? existing?.lastSeq ?? 0
     };
-    let attempt = 0;
+    let attempt = initialAttempt;
 
     while (true) {
       if (options.signal?.aborted) {
         return state.cursor;
       }
 
+      const cursorBefore = state.cursor;
       try {
         const resp = await this.fetchWithAuthRetry(
           `/runs/${encodeURIComponent(runId)}/stream?afterSeq=${state.cursor}`,
@@ -552,6 +587,9 @@ export class AgentClient {
         }
         if (err instanceof AgentClientError && !err.retryable) {
           throw err;
+        }
+        if (state.cursor > cursorBefore) {
+          attempt = 0;
         }
         attempt += 1;
         if (attempt > this.maxRetries) {
@@ -633,5 +671,24 @@ export class AgentClient {
    */
   getArtifactUrl(artifactUid: string): string {
     return this.buildUrl(`/artifacts/${encodeURIComponent(artifactUid)}`);
+  }
+
+  /**
+   * 携带自定义鉴权头并自动处理 401 刷新重试地流式下载异步任务产物响应。
+   */
+  async downloadArtifact(artifactUid: string, init: RequestInit = {}): Promise<Response> {
+    const resp = await this.fetchWithAuthRetry(`/artifacts/${encodeURIComponent(artifactUid)}`, {
+      method: "GET",
+      ...init
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      const parsed = parseEnvelopeError(text, resp.status);
+      throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
+        status: resp.status,
+        retryable: parsed.retryable
+      });
+    }
+    return resp;
   }
 }

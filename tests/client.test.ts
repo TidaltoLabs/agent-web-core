@@ -208,9 +208,10 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
     };
     const ssSafe = new SessionStorageSeqStore("err:", badStorage);
     ssSafe.saveRunCheckpoint({ conversationUid: "c_e", runId: "r_e", lastSeq: 1, updatedAt: 1 });
-    expect(ssSafe.getConversationRun("c_e")).toBeNull();
+    expect(ssSafe.getConversationRun("c_e")?.lastSeq).toBe(1);
     ssSafe.clearRunCheckpoint("r_e");
     ssSafe.clearConversationRun("c_e");
+    expect(ssSafe.getConversationRun("c_e")).toBeNull();
 
     // 无活跃 run 时 resumeConversation 返回 null 并清理旧 checkpoint
     const mem2 = new MemorySeqCheckpointStore();

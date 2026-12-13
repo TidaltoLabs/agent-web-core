@@ -2,6 +2,20 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.2] - 2026-12-13
+
+### Added & Changed
+- 升级对齐 `@tidaltolabs/agent-protocol@1.0.0-beta.2`（19 类 SSE 事件与 12 态真 LT 状态机契约）；
+- `@tidaltolabs/agent-state`：
+  - `reduceTurnFrame` 实时消费第 19 类 `phase_changed` 事件推进 `TurnViewState.phase` 与 `transitions`（兼容 `done.telemetry` 兜底及 `isTurnPhase` 校验）；支持 `content_reset` 记录 `contentResetReason` 及 `step_retry` 孤儿步骤自建；
+  - 修复 `hydrateTurnState(snapshot)` 对合法空 `cleanContent: ""` 使用 `??` 严格保留、对 `tasks` 调用 `normalizeTaskStatus`、深拷贝隔离嵌套 `steps` / `subagentSteps`；
+  - 修复 F5 冷启动刷新丢前半段 UI：`ConversationSessionController.selectConversation()` 与 `TurnController.resumeIfActive()` 在内存状态为空时强制以 `afterSeq=0` 回放缓冲帧；
+  - 为 `TurnController` 新增 `applyFrames()` 批量归约、`FrameBatcher` RAF 合帧（含首帧零延迟刷出 `leadingImmediate`）、`ConversationSessionOptions.onReconnect` 重连回调透传及 `AbortError` 过滤；
+- `@tidaltolabs/agent-client`：
+  - 修复 `SessionStorageSeqStore` 写入配额超限降级内存存储后的读写一致性；
+  - 修复 `streamRun` 在成功收帧后重置连续重试计数 `attempt`；
+  - 改进 `sse-reader.ts` 按规范仅剥离 `data:` 后单个前导空格及原生 `abort` 中断响应、`task-board.ts` 轮询防重入与状态合并保护。
+
 ## [1.0.0-beta.1] - 2026-12-13
 
 ### Added & Changed

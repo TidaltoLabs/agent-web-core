@@ -66,6 +66,18 @@ export class TurnController {
   }
 
   /**
+   * 批量纯归约一组事件帧并仅触发一次状态订阅广播（配合 FrameBatcher 使用）。
+   */
+  applyFrames(frames: readonly SseEventFrame[]): TurnViewState {
+    let next = this.state;
+    for (const frame of frames) {
+      next = reduceTurnFrame(next, frame);
+    }
+    this.setState(next);
+    return this.state;
+  }
+
+  /**
    * 手动切换思考过程卡片的折叠状态。
    */
   toggleThinking(collapsed?: boolean): void {
@@ -160,15 +172,18 @@ export class TurnController {
   }
 
   /**
-   * 页面加载或重新激活会话时探测活跃 run 并自动续流归约。
+   * 页面加载或重新激活会话时探测活跃 run 并自动续流归约；内存空态冷启动时强制从 afterSeq=0 完整回放。
    */
   async resumeIfActive(
     client: AgentClient,
     conversationUid: string,
     options: Omit<StreamRunOptions, "conversationUid" | "onFrame"> = {}
   ): Promise<string | null> {
+    const isColdEmpty = this.state.lastSeq === 0 && this.state.runId === null;
+    const afterSeq = options.afterSeq ?? (isColdEmpty ? 0 : undefined);
     return client.resumeConversation(conversationUid, {
       ...options,
+      ...(afterSeq !== undefined ? { afterSeq } : {}),
       onFrame: (frame) => {
         this.applyFrame(frame);
       }

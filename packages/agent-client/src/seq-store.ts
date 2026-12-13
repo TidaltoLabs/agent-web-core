@@ -77,6 +77,7 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
   private readonly prefix: string;
   private readonly storage: StorageLike | null;
   private readonly fallback = new MemorySeqCheckpointStore();
+  private fallbackActive = false;
 
   constructor(prefix = "agent_kit_ckpt:", storage?: StorageLike | null) {
     this.prefix = prefix;
@@ -97,20 +98,37 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
   }
 
   getRunCheckpoint(runId: string): RunCheckpoint | null {
-    if (!this.storage) {
+    if (!this.storage || this.fallbackActive) {
       return this.fallback.getRunCheckpoint(runId);
     }
+    let raw: string | null = null;
     try {
-      const raw = this.storage.getItem(this.runKey(runId));
-      return raw ? (JSON.parse(raw) as RunCheckpoint) : null;
+      raw = this.storage.getItem(this.runKey(runId));
     } catch {
+      this.fallbackActive = true;
+      return this.fallback.getRunCheckpoint(runId);
+    }
+    if (!raw) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw) as RunCheckpoint;
+    } catch {
+      // 仅针对单条损坏 JSON 做局部删除恢复，不误将整个存储降级为 fallbackActive
+      try {
+        this.storage.removeItem(this.runKey(runId));
+      } catch {
+        // 忽略清理异常
+      }
+      this.fallback.clearRunCheckpoint(runId);
       return null;
     }
   }
 
   saveRunCheckpoint(checkpoint: RunCheckpoint): void {
-    if (!this.storage) {
-      this.fallback.saveRunCheckpoint(checkpoint);
+    // 始终镜像写入内存 fallback，防止后续存储异常切换后丢失最新游标
+    this.fallback.saveRunCheckpoint(checkpoint);
+    if (!this.storage || this.fallbackActive) {
       return;
     }
     try {
@@ -119,16 +137,16 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         this.storage.setItem(this.convKey(checkpoint.conversationUid), checkpoint.runId);
       }
     } catch {
-      this.fallback.saveRunCheckpoint(checkpoint);
+      this.fallbackActive = true;
     }
   }
 
   clearRunCheckpoint(runId: string): void {
-    const existing = this.getRunCheckpoint(runId);
-    if (!this.storage) {
-      this.fallback.clearRunCheckpoint(runId);
+    this.fallback.clearRunCheckpoint(runId);
+    if (!this.storage || this.fallbackActive) {
       return;
     }
+    const existing = this.getRunCheckpoint(runId);
     try {
       this.storage.removeItem(this.runKey(runId));
       if (existing?.conversationUid) {
@@ -138,25 +156,26 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         }
       }
     } catch {
-      this.fallback.clearRunCheckpoint(runId);
+      this.fallbackActive = true;
     }
   }
 
   getConversationRun(conversationUid: string): RunCheckpoint | null {
-    if (!this.storage) {
+    if (!this.storage || this.fallbackActive) {
       return this.fallback.getConversationRun(conversationUid);
     }
     try {
       const runId = this.storage.getItem(this.convKey(conversationUid));
       return runId ? this.getRunCheckpoint(runId) : null;
     } catch {
-      return null;
+      this.fallbackActive = true;
+      return this.fallback.getConversationRun(conversationUid);
     }
   }
 
   clearConversationRun(conversationUid: string): void {
-    if (!this.storage) {
-      this.fallback.clearConversationRun(conversationUid);
+    this.fallback.clearConversationRun(conversationUid);
+    if (!this.storage || this.fallbackActive) {
       return;
     }
     try {
@@ -166,7 +185,7 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         this.storage.removeItem(this.runKey(runId));
       }
     } catch {
-      this.fallback.clearConversationRun(conversationUid);
+      this.fallbackActive = true;
     }
   }
 }

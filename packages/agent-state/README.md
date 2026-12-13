@@ -1,23 +1,23 @@
 # `@tidaltolabs/agent-state`
 
-> 零 UI 框架依赖的前端交互状态机：提供 **18 类 SSE v1 事件**纯函数归约器（含 `TurnPhase` / `TransitionRecord` 水平触发状态机轨迹）、`hydrateTurnState()`、`getVisibleSteps()`、`TurnController`、`TaskBoardController`、`createFrameBatcher()` 与多轮会话编排器 `ConversationSessionController`。
+> ZERO-UI 前端无头交互状态机：提供 **19 类 SSE v1 事件与 12 态 `TurnPhase` 状态机**纯函数归约器（含实时 `phase_changed` 与 `TransitionRecord` 轨迹）、`hydrateTurnState()`、`getVisibleSteps()`、`TurnController`、`TaskBoardController`、`createFrameBatcher()` 与多轮会话编排器 `ConversationSessionController`。
 
 ---
 
 ## 安装
 
-当前 `latest` 稳定线为 `0.5.0`，`v1.0.0-beta.1` 发布于 npm `beta` dist-tag：
+当前 `latest` 稳定线为 `0.5.0`，`v1.0.0-beta.2` 发布于 npm `beta` dist-tag：
 
 ```bash
 pnpm add @tidaltolabs/agent-protocol@beta @tidaltolabs/agent-client@beta @tidaltolabs/agent-state@beta
 # 或精确锁定版本
-pnpm add @tidaltolabs/agent-protocol@1.0.0-beta.1 @tidaltolabs/agent-client@1.0.0-beta.1 @tidaltolabs/agent-state@1.0.0-beta.1
+pnpm add @tidaltolabs/agent-protocol@1.0.0-beta.2 @tidaltolabs/agent-client@1.0.0-beta.2 @tidaltolabs/agent-state@1.0.0-beta.2
 ```
 
-## 核心导出与 `v1.0.0-beta.1` 状态机契约
+## 核心导出与 `v1.0.0-beta.2` 状态机契约
 
 - **纯函数归约与水合**：
-  - `createInitialTurnState()`、`reduceTurnFrame(state, frame)`：处理全部 18 类 SSE v1 事件，维护 `TurnViewState.phase: TurnPhase | null`（`run_started` 置为 `"ingress"`，`done` 优先同步 `telemetry.phase` / `telemetry.transitions`）与 `TurnViewState.transitions: TransitionRecord[]`。
+  - `createInitialTurnState()`、`reduceTurnFrame(state, frame)`：处理全部 19 类 SSE v1 事件，维护 `TurnViewState.phase: TurnPhase | null`（`run_started` 置为 `"ingress"`，实时消费第 19 类 `phase_changed` 更新 12 态阶段与轨迹，`done` 同步 `telemetry.phase` / `telemetry.transitions`）与 `TurnViewState.transitions: TransitionRecord[]`。
   - `hydrateTurnState(snapshot)` & `normalizeConversationTurns(...)`：从 `agent-runtime` 落盘的 `TurnSnapshot` 无损水合历史卡片、图表、自定义交付物与完整 `phase` / `transitions` 轨迹。
   - `getVisibleSteps(state)` & `dedupeTurnDeliverables(state)`：自动过滤 `StepStartPayload` 透传的 `hidden` / `isMeta` 内部探测步，并清理/去重图表与交付物。
 - **有状态控制器与批处理**：
@@ -62,7 +62,7 @@ if (resolution) {
 
 // 或直接构造多轮会话控制器（一步加载历史 + 流式对话）
 const session = new ConversationSessionController({ client });
-await session.loadConversation("c1");
+await session.selectConversation("c1");
 
 stopBoard();
 unsubTurn();

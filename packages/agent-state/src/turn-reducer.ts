@@ -1,7 +1,9 @@
 import {
   extractArtifactPlaceholders,
   extractChartPlaceholders,
+  isTurnPhase,
   mergeTaskRecord,
+  normalizeTaskStatus,
   stripDanglingArtifactPlaceholders,
   stripDanglingChartPlaceholders,
   type ArtifactPlaceholder,
@@ -20,6 +22,7 @@ import {
   type EvidenceTablePayload,
   type HitlRequestEventPayload,
   type HitlRequestPayload,
+  type PhaseChangedPayload,
   type RunStartedPayload,
   type SseEventFrame,
   type StepEndPayload,
@@ -152,6 +155,7 @@ export interface TurnViewState {
   steps: StepCardView[];
   content: string;
   cleanContent: string;
+  contentResetReason: string | null;
   chartPlaceholders: string[];
   artifactPlaceholders: ArtifactPlaceholder[];
   chartsById: Record<string, ChartArtifactView>;
@@ -195,6 +199,7 @@ export function createInitialTurnState(): TurnViewState {
     steps: [],
     content: "",
     cleanContent: "",
+    contentResetReason: null,
     chartPlaceholders: [],
     artifactPlaceholders: [],
     chartsById: {},
@@ -292,7 +297,42 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         status: "streaming",
         phase: "ingress",
         transitions: [],
+        contentResetReason: null,
         error: null
+      };
+    }
+
+    case "phase_changed": {
+      const p = frame.payload as PhaseChangedPayload;
+      if (p.isSubagent) {
+        return nextBase;
+      }
+      const rec: TransitionRecord = {
+        fromPhase: p.fromPhase,
+        toPhase: p.toPhase,
+        reason: p.reason ?? "",
+        step: p.step ?? 0,
+        timestampMs: p.timestampMs ?? null,
+        ...(p.metadata ? { metadata: { ...p.metadata } } : {})
+      };
+      const nextPhase = isTurnPhase(p.toPhase) ? p.toPhase : state.phase;
+      let nextStatus = state.status;
+      if (nextPhase === "parked_hitl") {
+        nextStatus = "awaiting_hitl";
+      } else if (nextPhase === "cancelled") {
+        nextStatus = "cancelled";
+      } else if (nextPhase === "failed") {
+        nextStatus = "error";
+      } else if (nextPhase === "done") {
+        nextStatus = state.status === "refused" ? "refused" : "completed";
+      } else if (state.status === "idle") {
+        nextStatus = "streaming";
+      }
+      return {
+        ...nextBase,
+        status: nextStatus,
+        phase: nextPhase,
+        transitions: [...state.transitions, rec]
       };
     }
 
@@ -333,11 +373,12 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
     }
 
     case "content_reset": {
-      const _p = frame.payload as ContentResetPayload;
+      const p = frame.payload as ContentResetPayload;
       return {
         ...nextBase,
         content: "",
         cleanContent: "",
+        contentResetReason: p.reason ?? null,
         chartPlaceholders: [],
         artifactPlaceholders: []
       };
@@ -382,7 +423,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                 ? { ...s, ...card, retries: s.retries ?? [], subagentSteps: s.subagentSteps }
                 : s
             );
-      return { ...nextBase, phase: "act_tools", steps };
+      return {
+        ...nextBase,
+        phase:
+          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
+            ? "act_tools"
+            : nextBase.phase,
+        status: nextBase.status === "idle" ? "streaming" : nextBase.status,
+        steps
+      };
     }
 
     case "step_retry": {
@@ -394,10 +443,32 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         reasonText: p.reasonText ?? "",
         fixHint: p.fixHint ?? ""
       };
-      const steps = state.steps.map((s) =>
-        s.stepId === p.stepId ? { ...s, retries: [...(s.retries ?? []), retryEntry] } : s
-      );
-      return { ...nextBase, phase: "act_tools", steps };
+      const exists = state.steps.some((s) => s.stepId === p.stepId);
+      const steps = exists
+        ? state.steps.map((s) =>
+            s.stepId === p.stepId ? { ...s, retries: [...(s.retries ?? []), retryEntry] } : s
+          )
+        : [
+            ...state.steps,
+            {
+              stepId: p.stepId,
+              toolName: p.stepId,
+              title: p.stepId,
+              status: "running" as const,
+              expanded: false,
+              retries: [retryEntry],
+              subagentSteps: []
+            }
+          ];
+      return {
+        ...nextBase,
+        phase:
+          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
+            ? "act_tools"
+            : nextBase.phase,
+        status: nextBase.status === "idle" ? "streaming" : nextBase.status,
+        steps
+      };
     }
 
     case "step_end": {
@@ -436,7 +507,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               subagentSteps: []
             }
           ];
-      return { ...nextBase, phase: "act_tools", steps };
+      return {
+        ...nextBase,
+        phase:
+          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
+            ? "act_tools"
+            : nextBase.phase,
+        status: nextBase.status === "idle" ? "streaming" : nextBase.status,
+        steps
+      };
     }
 
     case "subagent_step": {
@@ -495,7 +574,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               ]
             }
           ];
-      return { ...nextBase, phase: "act_tools", steps };
+      return {
+        ...nextBase,
+        phase:
+          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
+            ? "act_tools"
+            : nextBase.phase,
+        status: nextBase.status === "idle" ? "streaming" : nextBase.status,
+        steps
+      };
     }
 
     case "chart": {
@@ -640,8 +727,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       } else if (p.finishReason === "refused") {
         nextStatus = "refused";
       }
-      const telemPhase =
-        p.telemetry && typeof p.telemetry.phase === "string" ? (p.telemetry.phase as TurnPhase) : undefined;
+      const rawTelemPhase = p.telemetry && typeof p.telemetry.phase === "string" ? p.telemetry.phase : null;
+      const telemPhase = rawTelemPhase && isTurnPhase(rawTelemPhase) ? rawTelemPhase : undefined;
       const fallbackPhase: TurnPhase =
         p.finishReason === "cancelled"
           ? "cancelled"
@@ -649,7 +736,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
             ? "parked_hitl"
             : "done";
       const nextTransitions =
-        p.telemetry && Array.isArray(p.telemetry.transitions)
+        p.telemetry && Array.isArray(p.telemetry.transitions) && p.telemetry.transitions.length > 0
           ? (p.telemetry.transitions as TransitionRecord[])
           : state.transitions;
       return {
@@ -740,33 +827,8 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     };
   });
 
-  const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => ({
-    stepId: s.stepId,
-    toolName: s.toolName,
-    title: s.title,
-    stage: s.stage ?? null,
-    stepIndex: s.stepIndex ?? null,
-    phase: s.phase ?? null,
-    category: s.category ?? null,
-    argsSummary: s.argsSummary ?? null,
-    resultSummary: s.resultSummary ?? null,
-    masked: s.masked ?? false,
-    hidden: Boolean(s.hidden),
-    isMeta: Boolean(s.isMeta),
-    ok: s.ok ?? (s.status === "ok" || s.status === "cached"),
-    status: s.status,
-    latencyMs: s.latencyMs,
-    summary: s.summary ?? null,
-    errorCode: s.errorCode ?? null,
-    expanded: false,
-    retries: (s.retries ?? []).map((r) => ({
-      attempt: r.attempt,
-      maxAttempts: r.maxAttempts,
-      reasonCode: r.reasonCode,
-      reasonText: r.reasonText ?? "",
-      fixHint: r.fixHint ?? ""
-    })),
-    subagentSteps: (s.subagentSteps ?? []).map((sub) => ({
+  const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => {
+    const subs = (s.subagentSteps ?? []).map((sub) => ({
       stepId: sub.stepId,
       subagentId: sub.subagentId,
       subagentTitle: sub.subagentTitle,
@@ -777,19 +839,60 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       latencyMs: sub.latencyMs ?? null,
       ok: sub.ok ?? null,
       errorCode: sub.errorCode ?? null,
-      argsSummary: sub.argsSummary ?? null
-    }))
-  }));
+      argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null
+    }));
+    return {
+      stepId: s.stepId,
+      toolName: s.toolName,
+      title: s.title,
+      stage: s.stage ?? null,
+      stepIndex: s.stepIndex ?? null,
+      phase: s.phase ?? null,
+      category: s.category ?? null,
+      argsSummary: s.argsSummary ? { ...s.argsSummary } : null,
+      resultSummary: s.resultSummary ? { ...s.resultSummary } : null,
+      masked: s.masked ?? false,
+      hidden: Boolean(s.hidden),
+      isMeta: Boolean(s.isMeta),
+      ok: s.ok ?? (s.status === "ok" || s.status === "cached"),
+      status: s.status,
+      latencyMs: s.latencyMs,
+      summary: s.summary ?? null,
+      errorCode: s.errorCode ?? null,
+      expanded: subs.length > 0,
+      retries: (s.retries ?? []).map((r) => ({
+        attempt: r.attempt,
+        maxAttempts: r.maxAttempts,
+        reasonCode: r.reasonCode,
+        reasonText: r.reasonText ?? "",
+        fixHint: r.fixHint ?? ""
+      })),
+      subagentSteps: subs
+    };
+  });
 
   const tasks: Record<string, AsyncTaskRecord> = {};
   for (const t of snapshot.tasks ?? []) {
-    tasks[t.taskUid] = t;
+    tasks[t.taskUid] = {
+      ...t,
+      status: normalizeTaskStatus(t.status),
+      ...(t.artifact ? { artifact: { ...t.artifact } } : {}),
+      ...(t.summaryPayload ? { summaryPayload: { ...t.summaryPayload } } : {})
+    };
   }
 
   const rawContent = snapshot.content ?? "";
-  const cleanContent = snapshot.cleanContent || rawContent;
+  const cleanContent = snapshot.cleanContent ?? rawContent;
   const errObj = snapshot.error as Record<string, unknown> | null | undefined;
   const ctxCmp = snapshot.contextCompacted as Record<string, unknown> | null | undefined;
+  const rawTelemPhase =
+    snapshot.telemetry && typeof snapshot.telemetry.phase === "string" ? snapshot.telemetry.phase : null;
+  const resolvedPhase =
+    snapshot.phase && isTurnPhase(snapshot.phase)
+      ? snapshot.phase
+      : rawTelemPhase && isTurnPhase(rawTelemPhase)
+        ? rawTelemPhase
+        : null;
 
   return {
     runId: snapshot.runId || null,
@@ -798,8 +901,11 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     resumedFromSeq: null,
     lastSeq: 0,
     status: snapshot.status,
-    phase: snapshot.phase ?? null,
-    transitions: snapshot.transitions ?? [],
+    phase: resolvedPhase,
+    transitions: (snapshot.transitions ?? []).map((tr) => ({
+      ...tr,
+      ...(tr.metadata ? { metadata: { ...tr.metadata } } : {})
+    })),
     finishReason: (snapshot.finishReason as DonePayload["finishReason"] | null) ?? null,
     finishReasonDetail: snapshot.reasonDetail ?? null,
     thinking: {
@@ -811,6 +917,7 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     steps,
     content: rawContent,
     cleanContent,
+    contentResetReason: null,
     chartPlaceholders: extractChartPlaceholders(cleanContent),
     artifactPlaceholders: extractArtifactPlaceholders(cleanContent),
     chartsById,

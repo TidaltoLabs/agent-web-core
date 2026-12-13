@@ -113,6 +113,9 @@ export class TaskBoardController {
   private readonly listeners = new Set<TaskBoardListener>();
   private readonly completedCallbacks = new Set<TaskCompletedCallback>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private refreshInFlight: Promise<void> | null = null;
+  private refreshInFlightKey: string | null = null;
+  private refreshEpoch = 0;
   private consecutiveErrors = 0;
   private autoRefreshCtx: {
     client: AgentClient;
@@ -229,36 +232,59 @@ export class TaskBoardController {
    * 同步服务端全量任务列表快照并覆盖本地账本。
    */
   async refresh(client: AgentClient, conversationUid?: string): Promise<void> {
-    this.loading = true;
-    this.error = null;
-    this.emit();
-    try {
-      const list = await client.listTasks(conversationUid ? { conversationUid } : undefined);
-      const prevSnapshot = new Map(this.tasksMap);
-      this.tasksMap.clear();
-      for (const item of list) {
-        const prev = prevSnapshot.get(item.taskUid);
-        const merged = mergeTaskRecord(prev, item);
-        this.tasksMap.set(item.taskUid, merged);
-        if (prev) {
-          this.notifyIfNewlySucceeded(prev, merged);
+    const targetKey = conversationUid ?? "__ALL__";
+    if (this.refreshInFlight && this.refreshInFlightKey === targetKey) {
+      return this.refreshInFlight;
+    }
+    const epoch = ++this.refreshEpoch;
+    this.refreshInFlightKey = targetKey;
+    const runPromise = (async () => {
+      this.loading = true;
+      this.error = null;
+      this.emit();
+      try {
+        const list = await client.listTasks(conversationUid ? { conversationUid } : undefined);
+        if (epoch !== this.refreshEpoch) {
+          return;
         }
+        const prevSnapshot = new Map(this.tasksMap);
+        this.tasksMap.clear();
+        for (const item of list) {
+          const prev = prevSnapshot.get(item.taskUid);
+          const merged = mergeTaskRecord(prev, item);
+          this.tasksMap.set(item.taskUid, merged);
+          if (prev) {
+            this.notifyIfNewlySucceeded(prev, merged);
+          }
+        }
+        this.loading = false;
+        this.consecutiveErrors = 0;
+        this.emit();
+      } catch (err) {
+        if (epoch !== this.refreshEpoch) {
+          return;
+        }
+        this.loading = false;
+        this.consecutiveErrors += 1;
+        this.error = err instanceof Error ? err.message : String(err);
+        if (
+          this.autoRefreshCtx &&
+          this.consecutiveErrors >= this.autoRefreshCtx.maxConsecutiveErrors
+        ) {
+          this.clearRefreshTimer();
+        }
+        this.emit();
+        throw err;
       }
-      this.loading = false;
-      this.consecutiveErrors = 0;
-      this.emit();
-    } catch (err) {
-      this.loading = false;
-      this.consecutiveErrors += 1;
-      this.error = err instanceof Error ? err.message : String(err);
-      if (
-        this.autoRefreshCtx &&
-        this.consecutiveErrors >= this.autoRefreshCtx.maxConsecutiveErrors
-      ) {
-        this.clearRefreshTimer();
+    })();
+    this.refreshInFlight = runPromise;
+    try {
+      return await runPromise;
+    } finally {
+      if (this.refreshInFlight === runPromise) {
+        this.refreshInFlight = null;
+        this.refreshInFlightKey = null;
       }
-      this.emit();
-      throw err;
     }
   }
 
