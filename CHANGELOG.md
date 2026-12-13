@@ -2,6 +2,15 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [0.5.0] - 2026-12-13
+
+### Added & Changed
+- 升级对齐 `@tidaltolabs/agent-protocol@^0.5.1`；
+- `@tidaltolabs/agent-state`：
+  - `StepCardView` 新增 `hidden` 与 `isMeta` 属性并在 `reduceTurnFrame`（`step_start`）与 `hydrateTurnState(snapshot)` 中完整透传与水合；
+  - 新增导出 `getVisibleSteps(state)` 辅助函数，一键过滤隐藏/元步骤；
+  - `SubagentStepView` 同步补齐并累加透传 `toolName`、`latencyMs`、`ok`、`errorCode` 与 `argsSummary`。
+
 ## [0.4.0] - 2026-12-11
 
 ### Added & Changed

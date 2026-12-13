@@ -46,6 +46,11 @@ export interface SubagentStepView {
   title: string;
   status: "running" | "ok" | "error" | "cached" | "blocked";
   summary?: string | null;
+  toolName?: string | null;
+  latencyMs?: number | null;
+  ok?: boolean | null;
+  errorCode?: string | null;
+  argsSummary?: Record<string, unknown> | null;
 }
 
 export interface StepRetryView {
@@ -67,6 +72,8 @@ export interface StepCardView {
   argsSummary?: Record<string, unknown> | null;
   resultSummary?: Record<string, unknown> | null;
   masked?: boolean;
+  hidden?: boolean;
+  isMeta?: boolean;
   ok?: boolean | null;
   status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
   latencyMs?: number;
@@ -352,6 +359,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         phase: p.phase ?? null,
         category: p.category ?? null,
         argsSummary: p.argsSummary ?? null,
+        hidden: Boolean(p.hidden),
+        isMeta: Boolean(p.isMeta),
         status: "running",
         expanded: false,
         retries: [],
@@ -424,19 +433,25 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "subagent_step": {
       const p = frame.payload as SubagentStepPayload;
-      const subItem: SubagentStepView = {
-        stepId: p.stepId,
-        subagentId: p.subagentId,
-        subagentTitle: p.subagentTitle,
-        title: p.title,
-        status: p.status,
-        summary: p.summary ?? null
-      };
       const parentExists = state.steps.some((s) => s.stepId === p.parentStepId);
       const steps = parentExists
         ? state.steps.map((s) => {
             if (s.stepId !== p.parentStepId) return s;
             const subIdx = s.subagentSteps.findIndex((sub) => sub.stepId === p.stepId);
+            const prevSub = subIdx === -1 ? undefined : s.subagentSteps[subIdx];
+            const subItem: SubagentStepView = {
+              stepId: p.stepId,
+              subagentId: p.subagentId,
+              subagentTitle: p.subagentTitle,
+              title: p.title,
+              status: p.status,
+              summary: p.summary !== undefined ? p.summary : (prevSub?.summary ?? null),
+              toolName: p.toolName !== undefined ? p.toolName : (prevSub?.toolName ?? null),
+              latencyMs: p.latencyMs !== undefined ? p.latencyMs : (prevSub?.latencyMs ?? null),
+              ok: p.ok !== undefined ? p.ok : (prevSub?.ok ?? null),
+              errorCode: p.errorCode !== undefined ? p.errorCode : (prevSub?.errorCode ?? null),
+              argsSummary: p.argsSummary !== undefined ? p.argsSummary : (prevSub?.argsSummary ?? null)
+            };
             const nextSubs =
               subIdx === -1
                 ? [...s.subagentSteps, subItem]
@@ -455,7 +470,21 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               title: p.subagentTitle,
               status: "running" as const,
               expanded: true,
-              subagentSteps: [subItem]
+              subagentSteps: [
+                {
+                  stepId: p.stepId,
+                  subagentId: p.subagentId,
+                  subagentTitle: p.subagentTitle,
+                  title: p.title,
+                  status: p.status,
+                  summary: p.summary ?? null,
+                  toolName: p.toolName ?? null,
+                  latencyMs: p.latencyMs ?? null,
+                  ok: p.ok ?? null,
+                  errorCode: p.errorCode ?? null,
+                  argsSummary: p.argsSummary ?? null
+                }
+              ]
             }
           ];
       return { ...nextBase, steps };
@@ -698,6 +727,8 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     argsSummary: s.argsSummary ?? null,
     resultSummary: s.resultSummary ?? null,
     masked: s.masked ?? false,
+    hidden: Boolean(s.hidden),
+    isMeta: Boolean(s.isMeta),
     ok: s.ok ?? (s.status === "ok" || s.status === "cached"),
     status: s.status,
     latencyMs: s.latencyMs,
@@ -717,7 +748,12 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       subagentTitle: sub.subagentTitle,
       title: sub.title,
       status: sub.status,
-      summary: sub.summary ?? null
+      summary: sub.summary ?? null,
+      toolName: sub.toolName ?? null,
+      latencyMs: sub.latencyMs ?? null,
+      ok: sub.ok ?? null,
+      errorCode: sub.errorCode ?? null,
+      argsSummary: sub.argsSummary ?? null
     }))
   }));
 
@@ -862,4 +898,11 @@ export function dedupeTurnDeliverables(
     customArtifacts: Array.from(customMap.values()),
     evidenceTables: Array.from(tablesMap.values())
   };
+}
+
+/**
+ * 过滤掉标记了 `hidden` 或 `isMeta` 的内部元步骤卡片，供终端过程时间线直接渲染。
+ */
+export function getVisibleSteps(state: Pick<TurnViewState, "steps">): StepCardView[] {
+  return state.steps.filter((s) => !s.hidden && !s.isMeta);
 }

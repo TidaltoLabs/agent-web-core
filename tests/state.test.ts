@@ -7,6 +7,8 @@ import {
   createFrameBatcher,
   createInitialTurnState,
   dedupeTurnDeliverables,
+  getVisibleSteps,
+  hydrateTurnState,
   reduceTurnFrame
 } from "../packages/agent-state/src/index.js";
 
@@ -603,5 +605,111 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(completedUids).toEqual(["tk1"]);
     expect(board.getState().tasks.find((t) => t.taskUid === "tk1")?.status).toBe("succeeded");
     expect(board.getState().tasks.find((t) => t.taskUid === "tk1")?.progressPct).toBe(100);
+  });
+
+  it("0.5.0 实时流与 hydrateTurnState 应同步保留 hidden/isMeta 与 subagent 明细字段，且 getVisibleSteps 过滤隐藏步骤", () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_start", {
+        seq: 1,
+        stepId: "s_meta",
+        toolName: "expand_tools",
+        title: "扩展工具",
+        hidden: true,
+        isMeta: true
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_start", {
+        seq: 2,
+        stepId: "s_biz",
+        toolName: "ws_run_sql",
+        title: "查询业务数据"
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("subagent_step", {
+        seq: 3,
+        parentStepId: "s_biz",
+        subagentId: "sub_1",
+        subagentTitle: "数据下钻",
+        stepId: "ss_1",
+        status: "running",
+        title: "执行检索",
+        toolName: "ws_run_sql",
+        argsSummary: { limit: 10 }
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("subagent_step", {
+        seq: 4,
+        parentStepId: "s_biz",
+        subagentId: "sub_1",
+        subagentTitle: "数据下钻",
+        stepId: "ss_1",
+        status: "ok",
+        title: "执行检索",
+        latencyMs: 36,
+        ok: true,
+        summary: "命中 5 条"
+      })
+    );
+
+    expect(st.steps).toHaveLength(2);
+    expect(st.steps[0]?.hidden).toBe(true);
+    expect(st.steps[0]?.isMeta).toBe(true);
+    expect(getVisibleSteps(st).map((s) => s.stepId)).toEqual(["s_biz"]);
+    expect(st.steps[1]?.subagentSteps[0]?.toolName).toBe("ws_run_sql");
+    expect(st.steps[1]?.subagentSteps[0]?.argsSummary).toEqual({ limit: 10 });
+    expect(st.steps[1]?.subagentSteps[0]?.latencyMs).toBe(36);
+    expect(st.steps[1]?.subagentSteps[0]?.ok).toBe(true);
+
+    const hydrated = hydrateTurnState({
+      runId: "r_h",
+      conversationUid: "c_h",
+      mode: "data",
+      status: "completed",
+      thinkingText: "",
+      thinkingElapsedMs: 0,
+      content: "完成",
+      cleanContent: "完成",
+      steps: [
+        { stepId: "s_meta", toolName: "expand_tools", title: "扩展工具", status: "ok", hidden: true, isMeta: true },
+        {
+          stepId: "s_biz",
+          toolName: "ws_run_sql",
+          title: "查询业务数据",
+          status: "ok",
+          subagentSteps: [
+            {
+              stepId: "ss_1",
+              subagentId: "sub_1",
+              subagentTitle: "数据下钻",
+              title: "执行检索",
+              status: "ok",
+              toolName: "ws_run_sql",
+              latencyMs: 36,
+              ok: true,
+              argsSummary: { limit: 10 }
+            }
+          ]
+        }
+      ],
+      charts: [],
+      customArtifacts: [],
+      evidenceTables: [],
+      citations: [],
+      evidenceMeta: {},
+      tasks: [],
+      usage: {}
+    });
+    expect(getVisibleSteps(hydrated).map((s) => s.stepId)).toEqual(["s_biz"]);
+    expect(hydrated.steps[0]?.hidden).toBe(true);
+    expect(hydrated.steps[1]?.subagentSteps[0]?.toolName).toBe("ws_run_sql");
+    expect(hydrated.steps[1]?.subagentSteps[0]?.latencyMs).toBe(36);
   });
 });

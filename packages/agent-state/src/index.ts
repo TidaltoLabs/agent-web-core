@@ -22,6 +22,7 @@ export { TurnController, type SubscribeOptions, type TurnStateListener } from ".
 export {
   createInitialTurnState,
   dedupeTurnDeliverables,
+  getVisibleSteps,
   hydrateTurnState,
   reduceTurnFrame,
   type ChartArtifactView,
