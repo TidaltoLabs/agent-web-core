@@ -15,7 +15,7 @@ type JsonRecord = Record<string, unknown>;
 
 export interface HitlResolution {
   requestId: string;
-  selectedOptionId: string;
+  selectedOptionId?: string;
   approved?: boolean;
   /** 多轮 HITL 显式动作：确认执行 / 按反馈修订 / 取消操作 */
   action?: HitlAction;

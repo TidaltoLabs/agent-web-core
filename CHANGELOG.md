@@ -2,6 +2,13 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.4] - 2026-12-13
+
+### Added & Changed
+- **客户端韧性与适配扩展（C25）**：`AgentClient` 精确捕获流读取异常包装 `SseStreamInterruptedError` 触发自动续流（不误吞用户回调异常），新增 `credentials`、`unwrapResponse`、`endpoints` 与 401 single-flight 刷新；放宽 `HitlResolution.selectedOptionId` 为可选并支持 `action`/`customInput`；
+- **LT 归约器与多轮 HITL 支持**：`reduceTurnFrame` 增加含 `parked_hitl` 的终态锁、终态自动收敛残余 `running` 步骤、修复 `step_start` 重试字段重置、透传 `allowCustomInput`/`customInputLabel`/`customInputPlaceholder`；新增 `dehydrateTurnState`、`getTurnPhaseCategory`、`TurnController.loadState` 与多轮 `buildHitlResolution`/`buildFormHitlResolution`；
+- **会话与任务看板竞态修复**：修复 `ConversationSessionController` 的 `activeRunId` 复活与切换会话 `streaming` 残留；`TaskBoardController` 引入按会话隔离的单调 `liveSeq` 并及时回收 `liveOverrides`。
+
 ## [1.0.0-beta.3] - 2026-12-13
 
 ### Added & Changed
