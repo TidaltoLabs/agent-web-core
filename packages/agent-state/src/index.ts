@@ -38,3 +38,4 @@ export {
   type TurnPhaseStatus,
   type TurnViewState
 } from "./turn-reducer.js";
+export type { TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";

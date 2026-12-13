@@ -2,6 +2,15 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.1] - 2026-12-13
+
+### Added & Changed
+- 升级对齐 `@tidaltolabs/agent-protocol@1.0.0-beta.1`；
+- `@tidaltolabs/agent-state`：
+  - 重导出 `TurnPhase` 与 `TransitionRecord` 类型；
+  - `TurnViewState` 新增 `phase: TurnPhase | null` 与 `transitions: TransitionRecord[]` 字段；
+  - `reduceTurnFrame` 在流式推进期间按事件阶段自动维护 `phase` 并在 `done` 时同步提取 `telemetry.phase` 与 `telemetry.transitions`，`hydrateTurnState(snapshot)` 完整还原历史 `phase` 与 `transitions`。
+
 ## [0.5.0] - 2026-12-13
 
 ### Added & Changed

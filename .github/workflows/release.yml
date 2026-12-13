@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
   workflow_dispatch:
     inputs:
       publish_target:
@@ -85,9 +85,19 @@ jobs:
               echo "Skip ${pkg_name}@${pkg_ver} (already published on npm)"
               return 0
             fi
+            local -a tag_args=()
+            if [[ "$pkg_ver" == *-* ]]; then
+              local pre_part="${pkg_ver#*-}"
+              local pre_channel="${pre_part%%.*}"
+              if [[ "$pre_channel" =~ ^[a-z]+$ ]]; then
+                tag_args=(--tag "$pre_channel")
+              else
+                tag_args=(--tag next)
+              fi
+            fi
             local log_file
             log_file=$(mktemp)
-            if npm publish "$tgz_path" --access public --provenance >"$log_file" 2>&1; then
+            if npm publish "$tgz_path" "${tag_args[@]}" --access public --provenance >"$log_file" 2>&1; then
               cat "$log_file"
               rm -f "$log_file"
               return 0
@@ -96,7 +106,7 @@ jobs:
             if grep -q "TLOG_CREATE_ENTRY_ERROR" "$log_file"; then
               rm -f "$log_file"
               echo "Rekor transparency log 5xx detected; falling back to OIDC publish without provenance..."
-              NPM_CONFIG_PROVENANCE=false npm publish "$tgz_path" --access public --no-provenance
+              NPM_CONFIG_PROVENANCE=false npm publish "$tgz_path" "${tag_args[@]}" --access public --no-provenance
               return 0
             fi
             rm -f "$log_file"
@@ -127,3 +137,4 @@ jobs:
         with:
           body_path: ${{ runner.temp }}/release-notes.md
           files: release-tarballs/*
+          prerelease: ${{ contains(github.ref_name, '-') }}

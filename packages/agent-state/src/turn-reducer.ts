@@ -27,6 +27,8 @@ import {
   type StepStartPayload,
   type SubagentStepPayload,
   type ThinkingDeltaPayload,
+  type TransitionRecord,
+  type TurnPhase,
   type TurnSnapshot
 } from "@tidaltolabs/agent-protocol";
 
@@ -142,6 +144,8 @@ export interface TurnViewState {
   resumedFromSeq: number | null;
   lastSeq: number;
   status: TurnPhaseStatus;
+  phase: TurnPhase | null;
+  transitions: TransitionRecord[];
   finishReason: DonePayload["finishReason"] | null;
   finishReasonDetail: string | null;
   thinking: ThinkingView;
@@ -178,6 +182,8 @@ export function createInitialTurnState(): TurnViewState {
     resumedFromSeq: null,
     lastSeq: 0,
     status: "idle",
+    phase: null,
+    transitions: [],
     finishReason: null,
     finishReasonDetail: null,
     thinking: {
@@ -284,6 +290,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         mode: p.mode,
         resumedFromSeq: p.resumedFromSeq ?? null,
         status: "streaming",
+        phase: "ingress",
+        transitions: [],
         error: null
       };
     }
@@ -374,7 +382,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                 ? { ...s, ...card, retries: s.retries ?? [], subagentSteps: s.subagentSteps }
                 : s
             );
-      return { ...nextBase, steps };
+      return { ...nextBase, phase: "act_tools", steps };
     }
 
     case "step_retry": {
@@ -389,7 +397,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       const steps = state.steps.map((s) =>
         s.stepId === p.stepId ? { ...s, retries: [...(s.retries ?? []), retryEntry] } : s
       );
-      return { ...nextBase, steps };
+      return { ...nextBase, phase: "act_tools", steps };
     }
 
     case "step_end": {
@@ -428,7 +436,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               subagentSteps: []
             }
           ];
-      return { ...nextBase, steps };
+      return { ...nextBase, phase: "act_tools", steps };
     }
 
     case "subagent_step": {
@@ -487,7 +495,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               ]
             }
           ];
-      return { ...nextBase, steps };
+      return { ...nextBase, phase: "act_tools", steps };
     }
 
     case "chart": {
@@ -562,6 +570,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       return {
         ...nextBase,
         status: "awaiting_hitl",
+        phase: "parked_hitl",
         pendingHitl: {
           requestId: p.requestId,
           kind: p.kind,
@@ -631,9 +640,23 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       } else if (p.finishReason === "refused") {
         nextStatus = "refused";
       }
+      const telemPhase =
+        p.telemetry && typeof p.telemetry.phase === "string" ? (p.telemetry.phase as TurnPhase) : undefined;
+      const fallbackPhase: TurnPhase =
+        p.finishReason === "cancelled"
+          ? "cancelled"
+          : p.finishReason === "hitl_paused" || p.finishReason === "disambiguation_required"
+            ? "parked_hitl"
+            : "done";
+      const nextTransitions =
+        p.telemetry && Array.isArray(p.telemetry.transitions)
+          ? (p.telemetry.transitions as TransitionRecord[])
+          : state.transitions;
       return {
         ...nextBase,
         status: nextStatus,
+        phase: telemPhase ?? fallbackPhase,
+        transitions: nextTransitions,
         finishReason: p.finishReason,
         finishReasonDetail: p.reasonDetail ?? state.finishReasonDetail,
         cleanContent: cleaned,
@@ -655,6 +678,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       return {
         ...nextBase,
         status: "error",
+        phase: "failed",
         error: {
           errorCode: p.errorCode,
           message: p.message,
@@ -774,6 +798,8 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     resumedFromSeq: null,
     lastSeq: 0,
     status: snapshot.status,
+    phase: snapshot.phase ?? null,
+    transitions: snapshot.transitions ?? [],
     finishReason: (snapshot.finishReason as DonePayload["finishReason"] | null) ?? null,
     finishReasonDetail: snapshot.reasonDetail ?? null,
     thinking: {

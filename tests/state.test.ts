@@ -712,4 +712,61 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(hydrated.steps[1]?.subagentSteps[0]?.toolName).toBe("ws_run_sql");
     expect(hydrated.steps[1]?.subagentSteps[0]?.latencyMs).toBe(36);
   });
+
+  it("1.0.0-beta.1 实时流归约与 hydrateTurnState 应完整保留 phase 与 transitions 状态机轨迹", () => {
+    let st = createInitialTurnState();
+    expect(st.phase).toBeNull();
+    expect(st.transitions).toEqual([]);
+
+    st = reduceTurnFrame(
+      st,
+      makeFrame("run_started", { seq: 1, runId: "r_p1", conversationUid: "c_p1", mode: "default" })
+    );
+    expect(st.phase).toBe("ingress");
+
+    st = reduceTurnFrame(
+      st,
+      makeFrame("step_start", { seq: 2, stepId: "s1", toolName: "query", title: "查询" })
+    );
+    expect(st.phase).toBe("act_tools");
+
+    const sampleTransitions = [
+      { fromPhase: "ingress" as const, toPhase: "reconcile" as const, reason: "step_1", step: 1, timestampMs: 10 },
+      { fromPhase: "reconcile" as const, toPhase: "done" as const, reason: "stop", step: 1, timestampMs: 20 }
+    ];
+    st = reduceTurnFrame(
+      st,
+      makeFrame("done", {
+        seq: 3,
+        finishReason: "stop",
+        usage: {},
+        telemetry: { phase: "done", transitions: sampleTransitions }
+      })
+    );
+    expect(st.phase).toBe("done");
+    expect(st.transitions).toEqual(sampleTransitions);
+
+    const hydrated = hydrateTurnState({
+      runId: "r_p1",
+      conversationUid: "c_p1",
+      mode: "default",
+      status: "completed",
+      phase: "done",
+      transitions: sampleTransitions,
+      thinkingText: "",
+      thinkingElapsedMs: 0,
+      content: "完成",
+      cleanContent: "完成",
+      steps: [],
+      charts: [],
+      customArtifacts: [],
+      evidenceTables: [],
+      citations: [],
+      evidenceMeta: {},
+      tasks: [],
+      usage: {}
+    });
+    expect(hydrated.phase).toBe("done");
+    expect(hydrated.transitions).toEqual(sampleTransitions);
+  });
 });
