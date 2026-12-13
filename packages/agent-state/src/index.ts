@@ -22,6 +22,8 @@ export { TurnController, type SubscribeOptions, type TurnStateListener } from ".
 export {
   createInitialTurnState,
   dedupeTurnDeliverables,
+  dehydrateTurnState,
+  getTurnPhaseCategory,
   getVisibleSteps,
   hydrateTurnState,
   reduceTurnFrame,
@@ -35,6 +37,7 @@ export {
   type SubagentStepView,
   type ThinkingView,
   type TurnErrorView,
+  type TurnPhaseCategory,
   type TurnPhaseStatus,
   type TurnViewState
 } from "./turn-reducer.js";

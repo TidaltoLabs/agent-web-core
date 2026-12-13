@@ -1,6 +1,7 @@
 import type {
   AsyncTaskRecord,
   CanonicalMessage,
+  HitlAction,
   RunStartedPayload,
   SseEventFrame,
   ToolAuditRecord,
@@ -16,6 +17,10 @@ export interface HitlResolution {
   requestId: string;
   selectedOptionId: string;
   approved?: boolean;
+  /** 多轮 HITL 显式动作：确认执行 / 按反馈修订 / 取消操作 */
+  action?: HitlAction;
+  /** 用户自定义自由文本输入（兜底防选项卡死） */
+  customInput?: string | null;
   payload?: JsonRecord;
 }
 
@@ -102,15 +107,53 @@ export interface StreamRunOptions {
   onReconnect?: (info: StreamReconnectEvent) => void;
 }
 
+export interface AgentClientEndpoints {
+  startTurn: string;
+  streamTurnDirect: string;
+  streamRun: (runId: string, afterSeq: number) => string;
+  cancelRun: (runId: string) => string;
+  conversations: string;
+  conversationDetail: (conversationUid: string) => string;
+  activeRun: (conversationUid: string) => string;
+  capabilities: string;
+  turnAudits: string;
+  toolAudits: string;
+  tasks: string;
+  cancelTask: (taskUid: string) => string;
+  artifact: (artifactUid: string) => string;
+}
+
 export interface AgentClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   onUnauthorized?: () => Promise<void> | void;
+  /** 全局 fetch credentials 策略（如 "include" / "same-origin"），并在断线续流请求中自动透传 */
+  credentials?: RequestCredentials;
+  /** 企业宿主响应信封解包钩子（如解包 `{ code: 0, data: T }`） */
+  unwrapResponse?: <T>(raw: unknown, resp: Response) => T;
+  /** 自定义 REST/SSE 路径端点覆写表 */
+  endpoints?: Partial<AgentClientEndpoints>;
   seqStore?: SeqCheckpointStore;
   maxRetries?: number;
   initialBackoffMs?: number;
 }
+
+const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
+  startTurn: "/runs",
+  streamTurnDirect: "/runs/stream",
+  streamRun: (runId, afterSeq) => `/runs/${encodeURIComponent(runId)}/stream?afterSeq=${afterSeq}`,
+  cancelRun: (runId) => `/runs/${encodeURIComponent(runId)}/cancel`,
+  conversations: "/conversations",
+  conversationDetail: (conversationUid) => `/conversations/${encodeURIComponent(conversationUid)}`,
+  activeRun: (conversationUid) => `/conversations/${encodeURIComponent(conversationUid)}/active-run`,
+  capabilities: "/capabilities",
+  turnAudits: "/audits/turns",
+  toolAudits: "/audits/tools",
+  tasks: "/tasks",
+  cancelTask: (taskUid) => `/tasks/${encodeURIComponent(taskUid)}/cancel`,
+  artifact: (artifactUid) => `/artifacts/${encodeURIComponent(artifactUid)}`
+};
 
 const TERMINAL_EVENT_SET = new Set(["done", "error"]);
 
@@ -126,6 +169,11 @@ function buildQueryString(params?: Record<string, string | number | undefined | 
   return qs ? `?${qs}` : "";
 }
 
+function appendQuery(pathname: string, params?: Record<string, string | number | undefined | null>): string {
+  const qs = buildQueryString(params);
+  if (!qs) return pathname;
+  return pathname.includes("?") ? `${pathname}&${qs.slice(1)}` : `${pathname}${qs}`;
+}
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0 || signal?.aborted) {
     return Promise.resolve();
@@ -195,9 +243,13 @@ export class AgentClient {
   private readonly customFetch?: typeof fetch;
   private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly onUnauthorized?: () => Promise<void> | void;
+  private readonly credentials?: RequestCredentials;
+  private readonly unwrapResponse?: <T>(raw: unknown, resp: Response) => T;
+  private readonly endpoints: AgentClientEndpoints;
   public readonly seqStore: SeqCheckpointStore;
   private readonly maxRetries: number;
   private readonly initialBackoffMs: number;
+  private refreshPromise: Promise<void> | null = null;
 
   constructor(options: AgentClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
@@ -207,6 +259,9 @@ export class AgentClient {
     }
     this.getHeaders = options.getHeaders;
     this.onUnauthorized = options.onUnauthorized;
+    this.credentials = options.credentials;
+    this.unwrapResponse = options.unwrapResponse;
+    this.endpoints = { ...DEFAULT_ENDPOINTS, ...(options.endpoints ?? {}) };
     this.seqStore = options.seqStore ?? new MemorySeqCheckpointStore();
     this.maxRetries = options.maxRetries ?? 3;
     this.initialBackoffMs = options.initialBackoffMs ?? 100;
@@ -234,12 +289,31 @@ export class AgentClient {
     };
   }
 
+  /**
+   * 并发 401 刷新 single-flight 去重，避免同一时刻多个请求触发多次刷新令牌。
+   */
+  private async runUnauthorizedRefresh(): Promise<void> {
+    if (!this.onUnauthorized) {
+      return;
+    }
+    if (!this.refreshPromise) {
+      const pending = Promise.resolve(this.onUnauthorized()).finally(() => {
+        if (this.refreshPromise === pending) {
+          this.refreshPromise = null;
+        }
+      });
+      this.refreshPromise = pending;
+    }
+    await this.refreshPromise;
+  }
+
   private async fetchWithAuthRetry(
     pathname: string,
     init: RequestInit = {},
     defaultHeaders: Record<string, string> = {}
   ): Promise<Response> {
     const url = this.buildUrl(pathname);
+    const mergedCredentials = init.credentials ?? this.credentials;
     const makeHeaders = async (): Promise<Record<string, string>> => {
       const extra: Record<string, string> = { ...defaultHeaders };
       if (init.headers) {
@@ -258,14 +332,31 @@ export class AgentClient {
       return this.resolveHeaders(extra);
     };
 
-    let resp = await this.resolveFetch()(url, {
+    const reqBase: RequestInit = {
       ...init,
+      ...(mergedCredentials !== undefined ? { credentials: mergedCredentials } : {})
+    };
+
+    let resp = await this.resolveFetch()(url, {
+      ...reqBase,
       headers: await makeHeaders()
     });
     if (resp.status === 401 && this.onUnauthorized) {
-      await this.onUnauthorized();
+      // 主动释放 401 响应体，避免连接池句柄泄漏
+      await resp.body?.cancel().catch(() => undefined);
+      if (init.signal?.aborted) {
+        const abortErr = new Error("请求在令牌刷新前已中止");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+      await this.runUnauthorizedRefresh();
+      if (init.signal?.aborted) {
+        const abortErr = new Error("请求在令牌刷新期间已中止");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
       resp = await this.resolveFetch()(url, {
-        ...init,
+        ...reqBase,
         headers: await makeHeaders()
       });
     }
@@ -282,14 +373,15 @@ export class AgentClient {
         retryable: parsed.retryable
       });
     }
-    return (await resp.json()) as T;
+    const raw = (await resp.json()) as unknown;
+    return this.unwrapResponse ? this.unwrapResponse<T>(raw, resp) : (raw as T);
   }
 
   /**
    * 发起一轮新的服务端 Agent 执行，返回会话与运行标识并初始化本地 seq 检查点。
    */
   async startTurn(req: StartTurnRequest): Promise<StartTurnResponse> {
-    const res = await this.requestJson<StartTurnResponse>("/runs", {
+    const res = await this.requestJson<StartTurnResponse>(this.endpoints.startTurn, {
       method: "POST",
       body: JSON.stringify(req)
     });
@@ -309,7 +401,7 @@ export class AgentClient {
     req: StartTurnRequest,
     options: StreamRunOptions & { pathname?: string } = {}
   ): Promise<number> {
-    const { pathname = "/runs/stream", ...streamOpts } = options;
+    const { pathname = this.endpoints.streamTurnDirect, ...streamOpts } = options;
     return this.streamDirect(
       pathname,
       {
@@ -332,10 +424,15 @@ export class AgentClient {
     resolution: HitlResolution,
     extra?: Omit<Partial<StartTurnRequest>, "conversationUid" | "hitlResolution">
   ): Promise<StartTurnResponse> {
+    const fallbackMessage =
+      (resolution.customInput && resolution.customInput.trim()) ||
+      resolution.selectedOptionId ||
+      resolution.action ||
+      "";
     return this.startTurn({
       ...extra,
       conversationUid,
-      message: extra?.message ?? resolution.selectedOptionId,
+      message: extra?.message ?? fallbackMessage,
       hitlResolution: resolution
     });
   }
@@ -349,15 +446,16 @@ export class AgentClient {
     limit?: number;
     offset?: number;
   }): Promise<ConversationSummary[]> {
-    const qs = buildQueryString(params as Record<string, string | number | undefined>);
-    return this.requestJson<ConversationSummary[]>(`/conversations${qs}`);
+    return this.requestJson<ConversationSummary[]>(
+      appendQuery(this.endpoints.conversations, params as Record<string, string | number | undefined>)
+    );
   }
 
   /**
    * 新建一条会话。
    */
   async createConversation(req: CreateConversationRequest = {}): Promise<ConversationSummary> {
-    return this.requestJson<ConversationSummary>("/conversations", {
+    return this.requestJson<ConversationSummary>(this.endpoints.conversations, {
       method: "POST",
       body: JSON.stringify(req)
     });
@@ -370,9 +468,11 @@ export class AgentClient {
     conversationUid: string,
     params?: { afterSeq?: number; limit?: number }
   ): Promise<ConversationDetailResponse> {
-    const qs = buildQueryString(params as Record<string, string | number | undefined>);
     return this.requestJson<ConversationDetailResponse>(
-      `/conversations/${encodeURIComponent(conversationUid)}${qs}`
+      appendQuery(
+        this.endpoints.conversationDetail(conversationUid),
+        params as Record<string, string | number | undefined>
+      )
     );
   }
 
@@ -383,7 +483,7 @@ export class AgentClient {
     conversationUid: string,
     patch: UpdateConversationRequest
   ): Promise<ConversationSummary> {
-    return this.requestJson<ConversationSummary>(`/conversations/${encodeURIComponent(conversationUid)}`, {
+    return this.requestJson<ConversationSummary>(this.endpoints.conversationDetail(conversationUid), {
       method: "PATCH",
       body: JSON.stringify(patch)
     });
@@ -393,7 +493,7 @@ export class AgentClient {
    * 删除指定会话。
    */
   async deleteConversation(conversationUid: string): Promise<{ deleted: boolean }> {
-    return this.requestJson<{ deleted: boolean }>(`/conversations/${encodeURIComponent(conversationUid)}`, {
+    return this.requestJson<{ deleted: boolean }>(this.endpoints.conversationDetail(conversationUid), {
       method: "DELETE"
     });
   }
@@ -402,30 +502,32 @@ export class AgentClient {
    * 获取服务端已注册模式、能力插件与特性开关清单。
    */
   async getCapabilities(): Promise<CapabilitiesResponse> {
-    return this.requestJson<CapabilitiesResponse>("/capabilities");
+    return this.requestJson<CapabilitiesResponse>(this.endpoints.capabilities);
   }
 
   /**
    * 查询当前用户可见的轮次遥测审计日志。
    */
   async listTurnAudits(params?: Omit<AuditListParams, "runId">): Promise<TurnAuditRecord[]> {
-    const qs = buildQueryString(params as Record<string, string | number | undefined>);
-    return this.requestJson<TurnAuditRecord[]>(`/audits/turns${qs}`);
+    return this.requestJson<TurnAuditRecord[]>(
+      appendQuery(this.endpoints.turnAudits, params as Record<string, string | number | undefined>)
+    );
   }
 
   /**
    * 查询当前用户可见的工具调用与越权拦截审计日志。
    */
   async listToolAudits(params?: AuditListParams): Promise<ToolAuditRecord[]> {
-    const qs = buildQueryString(params as Record<string, string | number | undefined>);
-    return this.requestJson<ToolAuditRecord[]>(`/audits/tools${qs}`);
+    return this.requestJson<ToolAuditRecord[]>(
+      appendQuery(this.endpoints.toolAudits, params as Record<string, string | number | undefined>)
+    );
   }
 
   /**
    * 查询指定会话是否存在仍在进行中的 run（用于页面刷新后自动续流探测）。
    */
   async getActiveRun(conversationUid: string): Promise<ActiveRunResponse> {
-    return this.requestJson<ActiveRunResponse>(`/conversations/${encodeURIComponent(conversationUid)}/active-run`);
+    return this.requestJson<ActiveRunResponse>(this.endpoints.activeRun(conversationUid));
   }
 
   private async consumeSseResponse(
@@ -448,36 +550,63 @@ export class AgentClient {
     }
 
     let sawTerminal = false;
-    for await (const frame of readSseStream(resp.body, options.signal)) {
-      if (frame.event === "run_started") {
-        const rs = frame.payload as RunStartedPayload;
-        if (rs.runId) {
-          state.runId = rs.runId;
+    const iter = readSseStream(resp.body, options.signal)[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        let nextRes: IteratorResult<SseEventFrame, void>;
+        try {
+          nextRes = await iter.next();
+        } catch (err) {
+          if (options.signal?.aborted) {
+            return state.cursor;
+          }
+          if (err instanceof AgentClientError || (err as Error)?.name === "AbortError") {
+            throw err;
+          }
+          const errMsg = err instanceof Error ? err.message : String(err);
+          throw new SseStreamInterruptedError(state.cursor, `读取 SSE 流时发生底层网络中断: ${errMsg}`, {
+            runId: state.runId || undefined,
+            conversationUid: state.conversationUid,
+            cause: err
+          });
         }
-        if (rs.conversationUid) {
-          state.conversationUid = rs.conversationUid;
+        if (nextRes.done) {
+          break;
         }
-      }
-      if (frame.seq <= state.cursor && state.cursor > 0) {
-        continue;
-      }
-      state.cursor = frame.seq;
-      if (state.runId) {
-        this.seqStore.saveRunCheckpoint({
-          conversationUid: state.conversationUid,
-          runId: state.runId,
-          lastSeq: state.cursor,
-          updatedAt: Date.now()
-        });
-      }
-      options.onFrame?.(frame);
-      if (TERMINAL_EVENT_SET.has(frame.event)) {
-        sawTerminal = true;
+        const frame = nextRes.value;
+        if (frame.event === "run_started") {
+          const rs = frame.payload as RunStartedPayload;
+          if (rs.runId) {
+            state.runId = rs.runId;
+          }
+          if (rs.conversationUid) {
+            state.conversationUid = rs.conversationUid;
+          }
+        }
+        if (frame.seq <= state.cursor && state.cursor > 0) {
+          continue;
+        }
+        state.cursor = frame.seq;
         if (state.runId) {
-          this.seqStore.clearRunCheckpoint(state.runId);
+          this.seqStore.saveRunCheckpoint({
+            conversationUid: state.conversationUid,
+            runId: state.runId,
+            lastSeq: state.cursor,
+            updatedAt: Date.now()
+          });
         }
-        return state.cursor;
+        // 用户回调在读流 try/catch 之外执行，避免业务代码异常被误判为网络断流触发自动重连
+        options.onFrame?.(frame);
+        if (TERMINAL_EVENT_SET.has(frame.event)) {
+          sawTerminal = true;
+          if (state.runId) {
+            this.seqStore.clearRunCheckpoint(state.runId);
+          }
+          return state.cursor;
+        }
       }
+    } finally {
+      await iter.return?.().catch(() => undefined);
     }
 
     if (options.signal?.aborted || sawTerminal) {
@@ -505,6 +634,7 @@ export class AgentClient {
       conversationUid: options.conversationUid,
       cursor: options.afterSeq ?? 0
     };
+    const effectiveCredentials = init.credentials ?? this.credentials;
     const resp = await this.fetchWithAuthRetry(
       pathname,
       {
@@ -535,7 +665,8 @@ export class AgentClient {
             conversationUid: state.conversationUid,
             afterSeq: state.cursor
           },
-          1
+          1,
+          effectiveCredentials
         );
       }
       throw err;
@@ -549,13 +680,14 @@ export class AgentClient {
    * 3. 收到终态帧后自动清理活跃检查点。
    */
   async streamRun(runId: string, options: StreamRunOptions = {}): Promise<number> {
-    return this._streamRunInternal(runId, options, 0);
+    return this._streamRunInternal(runId, options, 0, this.credentials);
   }
 
   private async _streamRunInternal(
     runId: string,
     options: StreamRunOptions,
-    initialAttempt: number
+    initialAttempt: number,
+    credentials?: RequestCredentials
   ): Promise<number> {
     const existing = this.seqStore.getRunCheckpoint(runId);
     const state = {
@@ -573,10 +705,11 @@ export class AgentClient {
       const cursorBefore = state.cursor;
       try {
         const resp = await this.fetchWithAuthRetry(
-          `/runs/${encodeURIComponent(runId)}/stream?afterSeq=${state.cursor}`,
+          this.endpoints.streamRun(runId, state.cursor),
           {
             method: "GET",
-            signal: options.signal
+            signal: options.signal,
+            ...(credentials !== undefined ? { credentials } : {})
           },
           { Accept: "text/event-stream" }
         );
@@ -642,7 +775,7 @@ export class AgentClient {
    * 取消正在执行的运行流。
    */
   async cancelRun(runId: string): Promise<{ cancelled: boolean }> {
-    return this.requestJson<{ cancelled: boolean }>(`/runs/${encodeURIComponent(runId)}/cancel`, {
+    return this.requestJson<{ cancelled: boolean }>(this.endpoints.cancelRun(runId), {
       method: "POST"
     });
   }
@@ -651,17 +784,16 @@ export class AgentClient {
    * 查询异步任务台账列表。
    */
   async listTasks(params?: { conversationUid?: string }): Promise<AsyncTaskRecord[]> {
-    const query = params?.conversationUid
-      ? `?conversationUid=${encodeURIComponent(params.conversationUid)}`
-      : "";
-    return this.requestJson<AsyncTaskRecord[]>(`/tasks${query}`);
+    return this.requestJson<AsyncTaskRecord[]>(
+      appendQuery(this.endpoints.tasks, params ? { conversationUid: params.conversationUid } : undefined)
+    );
   }
 
   /**
    * 取消指定异步后台任务。
    */
   async cancelTask(taskUid: string): Promise<{ cancelled: boolean }> {
-    return this.requestJson<{ cancelled: boolean }>(`/tasks/${encodeURIComponent(taskUid)}/cancel`, {
+    return this.requestJson<{ cancelled: boolean }>(this.endpoints.cancelTask(taskUid), {
       method: "POST"
     });
   }
@@ -670,14 +802,14 @@ export class AgentClient {
    * 拼接带鉴权下载入口的产物代理 URL。
    */
   getArtifactUrl(artifactUid: string): string {
-    return this.buildUrl(`/artifacts/${encodeURIComponent(artifactUid)}`);
+    return this.buildUrl(this.endpoints.artifact(artifactUid));
   }
 
   /**
    * 携带自定义鉴权头并自动处理 401 刷新重试地流式下载异步任务产物响应。
    */
   async downloadArtifact(artifactUid: string, init: RequestInit = {}): Promise<Response> {
-    const resp = await this.fetchWithAuthRetry(`/artifacts/${encodeURIComponent(artifactUid)}`, {
+    const resp = await this.fetchWithAuthRetry(this.endpoints.artifact(artifactUid), {
       method: "GET",
       ...init
     });

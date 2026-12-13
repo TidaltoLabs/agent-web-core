@@ -60,12 +60,15 @@ export function drainSseBuffer(buffer: string): { frames: RawSseFrame[]; rest: s
 
 /**
  * 将原始 RawSseFrame 解析并校验为强类型 SseEventFrame。
+ * 保留 raw.data 原始行内容（不叠加多余空格，并对 id/event 剥离换行防头注入）。
  */
 export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
+  const safeId = raw.id ? raw.id.replace(/[\r\n]/g, "") : undefined;
+  const safeEvent = raw.event.replace(/[\r\n]/g, "");
   const headerLines = [
-    ...(raw.id ? [`id: ${raw.id}`] : []),
-    `event: ${raw.event}`,
-    ...raw.data.split("\n").map((line) => `data: ${line}`)
+    ...(safeId ? [`id:${safeId}`] : []),
+    `event:${safeEvent}`,
+    ...raw.data.replace(/\r\n/g, "\n").split("\n").map((line) => `data:${line}`)
   ];
   try {
     return parseSseFrame(`${headerLines.join("\n")}\n\n`);

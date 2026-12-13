@@ -1,5 +1,5 @@
 import type { AgentClient, HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
-import type { SseEventFrame, TurnSnapshot } from "@tidaltolabs/agent-protocol";
+import type { HitlAction, SseEventFrame, TurnSnapshot } from "@tidaltolabs/agent-protocol";
 import {
   createInitialTurnState,
   hydrateTurnState,
@@ -59,6 +59,13 @@ export class TurnController {
   }
 
   /**
+   * 直接载入外部构造或缓存的 `TurnViewState`（用于宿主跨视图恢复状态）。
+   */
+  loadState(view: TurnViewState): void {
+    this.setState(view);
+  }
+
+  /**
    * 消费单个事件帧并通知全部订阅方。
    */
   applyFrame(frame: SseEventFrame): void {
@@ -111,43 +118,61 @@ export class TurnController {
   }
 
   /**
-   * 根据当前挂起的 HITL 请求与用户选项快速组装标准确认回执。
+   * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入快速组装标准确认回执。
    */
   buildHitlResolution(
     selectedOptionId: string,
     approved?: boolean,
-    payload?: Record<string, unknown>
+    payload?: Record<string, unknown>,
+    options?: { action?: HitlAction; customInput?: string | null }
   ): HitlResolution | null {
     const pending = this.state.pendingHitl;
     if (!pending) {
       return null;
     }
-    const inferredApproved = approved ?? !/^(reject|cancel|deny|abort)$/i.test(selectedOptionId);
+    const resolvedAction: HitlAction | undefined =
+      options?.action ??
+      (options?.customInput && options.customInput.trim() && !selectedOptionId ? "revise" : undefined);
+    const inferredApproved =
+      resolvedAction === "cancel"
+        ? false
+        : (approved ??
+          (resolvedAction !== undefined
+            ? true
+            : !/^(reject|cancel|deny|abort)$/i.test(selectedOptionId)));
     return {
       requestId: pending.requestId,
       selectedOptionId,
       approved: inferredApproved,
+      ...(resolvedAction !== undefined ? { action: resolvedAction } : {}),
+      ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
       ...(payload !== undefined ? { payload } : {})
     };
   }
 
   /**
-   * 根据当前挂起的结构化动态表单或增强多选 HITL 请求构造标准回执。
+   * 根据当前挂起的结构化动态表单或增强多选 HITL 请求构造标准回执（支持 `action` 与自定义自由文本 `customInput`）。
    */
   buildFormHitlResolution(
     values: Record<string, unknown>,
     selectedOptionIds?: string[],
-    approved?: boolean
+    approved?: boolean,
+    options?: { action?: HitlAction; customInput?: string | null }
   ): HitlResolution | null {
     const pending = this.state.pendingHitl;
     if (!pending) {
       return null;
     }
     const primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
+    const resolvedAction = options?.action;
+    const inferredApproved =
+      resolvedAction === "cancel" ? false : (approved ?? true);
     return {
       requestId: pending.requestId,
       selectedOptionId: primaryOptionId,
-      approved: approved ?? true,
+      approved: inferredApproved,
+      ...(resolvedAction !== undefined ? { action: resolvedAction } : {}),
+      ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
       payload: {
         values: { ...values },
         ...(selectedOptionIds ? { selectedOptionIds: [...selectedOptionIds] } : {})

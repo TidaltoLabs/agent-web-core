@@ -1,6 +1,7 @@
 export {
   AgentClient,
   type ActiveRunResponse,
+  type AgentClientEndpoints,
   type AgentClientOptions,
   type AuditListParams,
   type CapabilitiesResponse,

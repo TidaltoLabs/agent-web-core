@@ -142,6 +142,7 @@ export class ConversationSessionController {
   private batcher: FrameBatcher | null = null;
   private abortController: AbortController | null = null;
   private opEpoch = 0;
+  private runInFlight = false;
   private disposed = false;
   private readonly listeners = new Set<ConversationSessionListener>();
   private unsubTurn: (() => void) | null = null;
@@ -168,11 +169,25 @@ export class ConversationSessionController {
       error: null
     };
     this.unsubTurn = this.turnController.subscribe((turnState) => {
-      this.patchState({
-        activeTurn: turnState,
-        activeRunId: turnState.runId,
-        streaming: turnState.status === "streaming"
-      });
+      // 仅在流式运行在途时同步活跃 runId，绝不让已终态的 turnState.runId 复活 activeRunId；
+      // 且在 runInFlight 期间保持 streaming=true，直至 getConversationDetail 回刷完毕再解锁，消除竞态。
+      const patch: Partial<ConversationSessionState> = {
+        activeTurn: turnState
+      };
+      if (this.runInFlight) {
+        if (turnState.status === "streaming" && turnState.runId) {
+          patch.activeRunId = turnState.runId;
+        }
+      } else if (turnState.status === "streaming") {
+        patch.streaming = true;
+        if (turnState.runId) {
+          patch.activeRunId = turnState.runId;
+        }
+      } else if (this.state.streaming) {
+        patch.streaming = false;
+        patch.activeRunId = null;
+      }
+      this.patchState(patch);
     });
   }
 
@@ -278,6 +293,8 @@ export class ConversationSessionController {
     this.patchState({
       currentConversationUid: conversationUid,
       loadingMessages: true,
+      streaming: false,
+      activeRunId: null,
       error: null
     });
     try {
@@ -292,12 +309,14 @@ export class ConversationSessionController {
         mode: detail.conversation.mode || this.state.mode,
         turns,
         activeRunId: detail.activeRunId ?? null,
+        streaming: Boolean(detail.activeRunId),
         loadingMessages: false
       });
       if (detail.activeRunId) {
         const ac = new AbortController();
         this.abortController = ac;
-        this.patchState({ streaming: true });
+        this.runInFlight = true;
+        this.patchState({ streaming: true, activeRunId: detail.activeRunId });
         // turnController 已在切换会话时 reset()，冷启动必须从 afterSeq=0 回放全部已缓存帧
         await this.client.resumeConversation(conversationUid, {
           afterSeq: 0,
@@ -313,6 +332,7 @@ export class ConversationSessionController {
         if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
           return;
         }
+        this.runInFlight = false;
         this.patchState({
           currentConversation: refreshed.conversation,
           turns: normalizeConversationTurns(refreshed.messages),
@@ -324,13 +344,15 @@ export class ConversationSessionController {
       if (this.disposed || epoch !== this.opEpoch) {
         return;
       }
+      this.runInFlight = false;
       if ((err as Error)?.name === "AbortError") {
-        this.patchState({ loadingMessages: false, streaming: false });
+        this.patchState({ loadingMessages: false, streaming: false, activeRunId: null });
         return;
       }
       this.patchState({
         loadingMessages: false,
         streaming: false,
+        activeRunId: null,
         error: err instanceof Error ? err.message : String(err)
       });
       throw err;
@@ -363,10 +385,12 @@ export class ConversationSessionController {
       view: { ...createInitialTurnState(), content: message, cleanContent: message }
     };
 
+    this.runInFlight = true;
     this.turnController.reset();
     this.patchState({
       turns: [...this.state.turns, optimisticUserTurn],
       streaming: true,
+      activeRunId: null,
       error: null
     });
 
@@ -427,6 +451,7 @@ export class ConversationSessionController {
           detail.conversation,
           ...this.state.conversations.filter((c) => c.conversationUid !== resolvedCid)
         ];
+        this.runInFlight = false;
         this.patchState({
           conversations: mergedConvs,
           currentConversationUid: resolvedCid,
@@ -436,6 +461,7 @@ export class ConversationSessionController {
           activeRunId: null
         });
       } else {
+        this.runInFlight = false;
         this.patchState({ streaming: false, activeRunId: null });
       }
       return resolvedCid;
@@ -443,12 +469,14 @@ export class ConversationSessionController {
       if (this.disposed || epoch !== this.opEpoch) {
         return targetCid ?? this.state.currentConversationUid ?? "";
       }
+      this.runInFlight = false;
       if ((err as Error)?.name === "AbortError") {
-        this.patchState({ streaming: false });
+        this.patchState({ streaming: false, activeRunId: null });
         return targetCid ?? this.state.currentConversationUid ?? "";
       }
       this.patchState({
         streaming: false,
+        activeRunId: null,
         error: err instanceof Error ? err.message : String(err)
       });
       throw err;
@@ -459,19 +487,27 @@ export class ConversationSessionController {
    * 便捷提交当前挂起的 HITL 选择或动态表单并推进下一轮执行。
    */
   async submitHitl(resolution: HitlResolution, message?: string): Promise<string> {
-    return this.sendMessage(message ?? resolution.selectedOptionId, {
+    const fallbackMessage =
+      (resolution.customInput && resolution.customInput.trim()) ||
+      resolution.selectedOptionId ||
+      resolution.action ||
+      "";
+    return this.sendMessage(message ?? fallbackMessage, {
       hitlResolution: resolution
     });
   }
 
   /**
-   * 请求取消当前正在进行的流式执行。
+   * 请求取消当前正在进行的流式执行；若当前无在途运行则直接返回 false。
    */
   async cancelActiveRun(): Promise<boolean> {
     this.opEpoch += 1;
-    const runId = this.state.activeRunId ?? this.turnController.getState().runId;
+    const runId =
+      this.state.activeRunId ??
+      (this.runInFlight || this.state.streaming ? this.turnController.getState().runId : null);
+    this.runInFlight = false;
     this.cancelStreamHandle();
-    this.patchState({ streaming: false });
+    this.patchState({ streaming: false, activeRunId: null });
     if (!runId) {
       return false;
     }
@@ -480,6 +516,7 @@ export class ConversationSessionController {
   }
 
   private cancelStreamHandle(): void {
+    this.runInFlight = false;
     this.batcher?.cancel();
     this.abortController?.abort();
     this.abortController = null;

@@ -372,7 +372,9 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     await session2.sendMessage("查询数据");
     await session2.submitHitl({ requestId: "rq1", selectedOptionId: "opt1", approved: true });
     expect(session2.getState().currentConversationUid).toBe("c_two");
-    expect(await session2.cancelActiveRun()).toBe(true);
+    // 流已结束时 activeRunId 为空，不应再误取消已完成的旧 runId
+    expect(session2.getState().activeRunId).toBeNull();
+    expect(await session2.cancelActiveRun()).toBe(false);
     await expect(session2.loadConversations()).rejects.toThrow();
     await expect(session2.selectConversation("bad_cid")).rejects.toThrow();
     await expect(session2.sendMessage("err", { directStream: true, directPathname: "/conversations/bad_cid" })).rejects.toThrow();

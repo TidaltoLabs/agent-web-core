@@ -1,4 +1,5 @@
 import {
+  TERMINAL_TURN_PHASES,
   extractArtifactPlaceholders,
   extractChartPlaceholders,
   isTurnPhase,
@@ -24,6 +25,7 @@ import {
   type HitlRequestPayload,
   type PhaseChangedPayload,
   type RunStartedPayload,
+  type SnapshotStepRecord,
   type SseEventFrame,
   type StepEndPayload,
   type StepRetryPayload,
@@ -44,12 +46,49 @@ export type TurnPhaseStatus =
   | "refused"
   | "error";
 
+export type TurnPhaseCategory =
+  | "preparing"
+  | "thinking"
+  | "executing"
+  | "synthesizing"
+  | "paused"
+  | "terminal";
+
+const PRE_TOOL_PHASES = new Set<TurnPhase>(["ingress", "route", "reconcile", "call_llm"]);
+
+/**
+ * 将 12 态 LT 阶段归类为 6 组面向终端展示的语义分类（准备/思考/执行/汇总/等待确认/终态）。
+ */
+export function getTurnPhaseCategory(phase: TurnPhase | null | undefined): TurnPhaseCategory {
+  switch (phase) {
+    case "call_llm":
+      return "thinking";
+    case "act_tools":
+      return "executing";
+    case "exit_gate":
+    case "synthesis":
+    case "finalize":
+      return "synthesizing";
+    case "parked_hitl":
+      return "paused";
+    case "done":
+    case "cancelled":
+    case "failed":
+      return "terminal";
+    case "ingress":
+    case "route":
+    case "reconcile":
+    default:
+      return "preparing";
+  }
+}
+
 export interface SubagentStepView {
   stepId: string;
   subagentId: string;
   subagentTitle: string;
   title: string;
-  status: "running" | "ok" | "error" | "cached" | "blocked";
+  status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
   summary?: string | null;
   toolName?: string | null;
   latencyMs?: number | null;
@@ -70,6 +109,10 @@ export interface StepCardView {
   stepId: string;
   toolName: string;
   title: string;
+  toolCallId?: string | null;
+  parentStepId?: string | null;
+  subagentId?: string | null;
+  subagentTitle?: string | null;
   stage?: string | null;
   stepIndex?: number | null;
   phase?: string | null;
@@ -173,6 +216,8 @@ export interface TurnViewState {
   usage: Record<string, unknown>;
   telemetry: Record<string, unknown> | null;
   error: TurnErrorView | null;
+  /** 宿主无侵入式扩展状态槽（不被协议归约覆盖，供业务附加展示元数据） */
+  extra?: Record<string, unknown>;
 }
 
 /**
@@ -216,7 +261,8 @@ export function createInitialTurnState(): TurnViewState {
     totalSteps: null,
     usage: {},
     telemetry: null,
-    error: null
+    error: null,
+    extra: {}
   };
 }
 
@@ -271,6 +317,84 @@ function collectValidArtifactKeys(byId: Record<string, CustomArtifactView>): Set
   return keys;
 }
 
+function finalizeRunningSteps(
+  steps: readonly StepCardView[],
+  terminalStatus: "warn" | "error"
+): StepCardView[] {
+  let changed = false;
+  const next = steps.map((step) => {
+    let subChanged = false;
+    const nextSubs = step.subagentSteps.map((sub) => {
+      if (sub.status !== "running") {
+        return sub;
+      }
+      subChanged = true;
+      return {
+        ...sub,
+        status: terminalStatus,
+        ok: false
+      };
+    });
+    if (step.status !== "running" && !subChanged) {
+      return step;
+    }
+    changed = true;
+    return {
+      ...step,
+      status: step.status === "running" ? terminalStatus : step.status,
+      ok: step.status === "running" ? false : step.ok,
+      subagentSteps: subChanged ? nextSubs : step.subagentSteps
+    };
+  });
+  return changed ? next : (steps as StepCardView[]);
+}
+
+function normalizeTransitions(raw: unknown): TransitionRecord[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: TransitionRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") {
+      continue;
+    }
+    const rec = item as Record<string, unknown>;
+    const fromPhase = (rec.fromPhase ?? rec.from_phase) as unknown;
+    const toPhase = (rec.toPhase ?? rec.to_phase) as unknown;
+    if (!isTurnPhase(fromPhase) || !isTurnPhase(toPhase)) {
+      continue;
+    }
+    const rawStep = rec.step;
+    const step = typeof rawStep === "number" && Number.isFinite(rawStep) ? rawStep : 0;
+    const rawTs = rec.timestampMs ?? rec.timestamp_ms;
+    const timestampMs = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : null;
+    const meta = rec.metadata && typeof rec.metadata === "object" && !Array.isArray(rec.metadata)
+      ? { ...(rec.metadata as Record<string, unknown>) }
+      : undefined;
+    out.push({
+      fromPhase,
+      toPhase,
+      reason: typeof rec.reason === "string" ? rec.reason : "",
+      step,
+      timestampMs,
+      ...(meta ? { metadata: meta } : {})
+    });
+  }
+  return out;
+}
+
+function advancePhaseToActTools(phase: TurnPhase | null): TurnPhase {
+  if (phase === null || PRE_TOOL_PHASES.has(phase)) {
+    return "act_tools";
+  }
+  return phase;
+}
+
+function shouldRescanPlaceholders(content: string, delta: string): boolean {
+  // 只有当正文含占位符起始标记且新增量含闭合 `]` 时才可能闭合新 `[[...]]` 占位符
+  return content.includes("[[") && delta.includes("]");
+}
+
 /**
  * 纯函数归约器：将单个强类型 SSE v1 事件帧合并到不可变 TurnViewState 中。
  * 若帧序号不大于 lastSeq（且 lastSeq > 0），将安全幂等跳过。
@@ -305,6 +429,10 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
     case "phase_changed": {
       const p = frame.payload as PhaseChangedPayload;
       if (p.isSubagent) {
+        return nextBase;
+      }
+      // 已落定终态（含 parked_hitl）后忽略迟到跃迁，与 Python TurnFrameAccumulator 严格对齐
+      if (state.phase !== null && TERMINAL_TURN_PHASES.has(state.phase)) {
         return nextBase;
       }
       const rec: TransitionRecord = {
@@ -355,13 +483,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       const p = frame.payload as ContentDeltaPayload;
       const content = state.content + p.delta;
       const shouldAutoCollapse = state.thinking.text.length > 0 && !state.thinking.autoCollapsed;
+      // 仅当文本包含占位符前缀且当前增量可能闭合/更新占位符时才执行正则扫描，避免长文本 O(N^2)
+      const rescan = shouldRescanPlaceholders(content, p.delta);
       return {
         ...nextBase,
         status: state.status === "idle" ? "streaming" : state.status,
         content,
         cleanContent: content,
-        chartPlaceholders: extractChartPlaceholders(content),
-        artifactPlaceholders: extractArtifactPlaceholders(content),
+        chartPlaceholders: rescan ? extractChartPlaceholders(content) : state.chartPlaceholders,
+        artifactPlaceholders: rescan ? extractArtifactPlaceholders(content) : state.artifactPlaceholders,
         thinking: shouldAutoCollapse
           ? {
               ...state.thinking,
@@ -403,11 +533,21 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         stepId: p.stepId,
         toolName: p.toolName,
         title: p.title,
+        toolCallId: p.toolCallId ?? null,
+        parentStepId: p.parentStepId ?? null,
+        subagentId: p.subagentId ?? null,
+        subagentTitle: p.subagentTitle ?? null,
         stage: p.stage ?? null,
         stepIndex: p.stepIndex ?? null,
         phase: p.phase ?? null,
         category: p.category ?? null,
         argsSummary: p.argsSummary ?? null,
+        resultSummary: null,
+        masked: false,
+        ok: null,
+        latencyMs: undefined,
+        summary: null,
+        errorCode: null,
         hidden: Boolean(p.hidden),
         isMeta: Boolean(p.isMeta),
         status: "running",
@@ -420,15 +560,22 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ? [...state.steps, card]
           : state.steps.map((s, idx) =>
               idx === existsIdx
-                ? { ...s, ...card, retries: s.retries ?? [], subagentSteps: s.subagentSteps }
+                ? {
+                    ...s,
+                    ...card,
+                    toolCallId: p.toolCallId !== undefined ? p.toolCallId : (s.toolCallId ?? null),
+                    parentStepId: p.parentStepId !== undefined ? p.parentStepId : (s.parentStepId ?? null),
+                    subagentId: p.subagentId !== undefined ? p.subagentId : (s.subagentId ?? null),
+                    subagentTitle: p.subagentTitle !== undefined ? p.subagentTitle : (s.subagentTitle ?? null),
+                    expanded: s.expanded,
+                    retries: s.retries ?? [],
+                    subagentSteps: s.subagentSteps
+                  }
                 : s
             );
       return {
         ...nextBase,
-        phase:
-          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
-            ? "act_tools"
-            : nextBase.phase,
+        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -462,10 +609,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase:
-          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
-            ? "act_tools"
-            : nextBase.phase,
+        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -509,10 +653,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase:
-          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
-            ? "act_tools"
-            : nextBase.phase,
+        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -576,10 +717,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase:
-          nextBase.phase === null || nextBase.phase === "ingress" || nextBase.phase === "call_llm"
-            ? "act_tools"
-            : nextBase.phase,
+        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -657,7 +795,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       return {
         ...nextBase,
         status: "awaiting_hitl",
-        phase: "parked_hitl",
         pendingHitl: {
           requestId: p.requestId,
           kind: p.kind,
@@ -668,6 +805,9 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           fields: p.fields,
           initialValues: p.initialValues,
           submitLabel: p.submitLabel,
+          allowCustomInput: p.allowCustomInput ?? true,
+          customInputLabel: p.customInputLabel ?? null,
+          customInputPlaceholder: p.customInputPlaceholder ?? null,
           metadata: p.metadata
         }
       };
@@ -728,22 +868,32 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         nextStatus = "refused";
       }
       const rawTelemPhase = p.telemetry && typeof p.telemetry.phase === "string" ? p.telemetry.phase : null;
-      const telemPhase = rawTelemPhase && isTurnPhase(rawTelemPhase) ? rawTelemPhase : undefined;
+      const telemPhase =
+        rawTelemPhase && isTurnPhase(rawTelemPhase) && TERMINAL_TURN_PHASES.has(rawTelemPhase)
+          ? rawTelemPhase
+          : undefined;
       const fallbackPhase: TurnPhase =
         p.finishReason === "cancelled"
           ? "cancelled"
           : p.finishReason === "hitl_paused" || p.finishReason === "disambiguation_required"
             ? "parked_hitl"
             : "done";
+      const resolvedDonePhase: TurnPhase =
+        state.phase !== null && TERMINAL_TURN_PHASES.has(state.phase)
+          ? state.phase
+          : (telemPhase ?? fallbackPhase);
+      // 仅当实时轨为空时才从 telemetry.transitions 补齐并归一化 snake_case，防止覆写实时轨
       const nextTransitions =
-        p.telemetry && Array.isArray(p.telemetry.transitions) && p.telemetry.transitions.length > 0
-          ? (p.telemetry.transitions as TransitionRecord[])
-          : state.transitions;
+        state.transitions.length > 0
+          ? state.transitions
+          : normalizeTransitions(p.telemetry?.transitions);
+      const finalizedSteps = finalizeRunningSteps(state.steps, "warn");
       return {
         ...nextBase,
         status: nextStatus,
-        phase: telemPhase ?? fallbackPhase,
+        phase: resolvedDonePhase,
         transitions: nextTransitions,
+        steps: finalizedSteps,
         finishReason: p.finishReason,
         finishReasonDetail: p.reasonDetail ?? state.finishReasonDetail,
         cleanContent: cleaned,
@@ -766,6 +916,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         ...nextBase,
         status: "error",
         phase: "failed",
+        steps: finalizeRunningSteps(state.steps, "error"),
         error: {
           errorCode: p.errorCode,
           message: p.message,
@@ -845,6 +996,10 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       stepId: s.stepId,
       toolName: s.toolName,
       title: s.title,
+      toolCallId: (s as { toolCallId?: string | null }).toolCallId ?? null,
+      parentStepId: (s as { parentStepId?: string | null }).parentStepId ?? null,
+      subagentId: (s as { subagentId?: string | null }).subagentId ?? null,
+      subagentTitle: (s as { subagentTitle?: string | null }).subagentTitle ?? null,
       stage: s.stage ?? null,
       stepIndex: s.stepIndex ?? null,
       phase: s.phase ?? null,
@@ -902,10 +1057,7 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     lastSeq: 0,
     status: snapshot.status,
     phase: resolvedPhase,
-    transitions: (snapshot.transitions ?? []).map((tr) => ({
-      ...tr,
-      ...(tr.metadata ? { metadata: { ...tr.metadata } } : {})
-    })),
+    transitions: normalizeTransitions(snapshot.transitions),
     finishReason: (snapshot.finishReason as DonePayload["finishReason"] | null) ?? null,
     finishReasonDetail: snapshot.reasonDetail ?? null,
     thinking: {
@@ -946,7 +1098,134 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
           message: String(errObj.message ?? ""),
           retryable: Boolean(errObj.retryable ?? false)
         }
-      : null
+      : null,
+    extra: {}
+  };
+}
+
+/**
+ * 将前端 `TurnViewState` 反向脱水为可持久化的标准 `TurnSnapshot`（与 `hydrateTurnState` 对称）。
+ */
+export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
+  return {
+    runId: view.runId ?? "",
+    conversationUid: view.conversationUid ?? "",
+    mode: view.mode ?? "default",
+    status: view.status,
+    phase: view.phase ?? null,
+    transitions: view.transitions.map((tr) => ({
+      ...tr,
+      ...(tr.metadata ? { metadata: { ...tr.metadata } } : {})
+    })),
+    finishReason: view.finishReason ?? null,
+    reasonDetail: view.finishReasonDetail ?? null,
+    thinkingText: view.thinking.text,
+    thinkingElapsedMs: view.thinking.elapsedMs ?? 0,
+    content: view.content,
+    cleanContent: view.cleanContent,
+    steps: view.steps.map((s) => {
+      const stepRec: SnapshotStepRecord & {
+        toolCallId?: string | null;
+        parentStepId?: string | null;
+        subagentId?: string | null;
+        subagentTitle?: string | null;
+      } = {
+        stepId: s.stepId,
+        toolName: s.toolName,
+        title: s.title,
+        ...(s.toolCallId !== undefined ? { toolCallId: s.toolCallId } : {}),
+        ...(s.parentStepId !== undefined ? { parentStepId: s.parentStepId } : {}),
+        ...(s.subagentId !== undefined ? { subagentId: s.subagentId } : {}),
+        ...(s.subagentTitle !== undefined ? { subagentTitle: s.subagentTitle } : {}),
+        stage: s.stage ?? null,
+        stepIndex: s.stepIndex ?? null,
+        phase: s.phase ?? null,
+        category: s.category ?? null,
+        argsSummary: s.argsSummary ? { ...s.argsSummary } : null,
+        resultSummary: s.resultSummary ? { ...s.resultSummary } : null,
+        masked: s.masked ?? false,
+        hidden: Boolean(s.hidden),
+        isMeta: Boolean(s.isMeta),
+        ok: s.ok ?? null,
+        status: s.status,
+        latencyMs: s.latencyMs ?? 0,
+        summary: s.summary ?? null,
+        errorCode: s.errorCode ?? null,
+        retries: (s.retries ?? []).map((r) => ({ ...r })),
+        subagentSteps: s.subagentSteps.map((sub) => ({
+          stepId: sub.stepId,
+          subagentId: sub.subagentId,
+          subagentTitle: sub.subagentTitle,
+          title: sub.title,
+          status: sub.status,
+          summary: sub.summary ?? null,
+          toolName: sub.toolName ?? null,
+          latencyMs: sub.latencyMs ?? null,
+          ok: sub.ok ?? null,
+          errorCode: sub.errorCode ?? null,
+          argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null
+        }))
+      };
+      return stepRec;
+    }),
+    charts: Object.values(view.chartsById).map((c) => ({
+      chartId: c.chartId,
+      chartType: c.chartType,
+      title: c.title,
+      option: c.option,
+      ...(c.diagramCode !== undefined ? { diagramCode: c.diagramCode } : {})
+    })),
+    customArtifacts: view.customArtifacts.map((a) => ({
+      artifactId: a.artifactId,
+      artifactType: a.artifactType,
+      title: a.title,
+      data: { ...a.data },
+      schemaVersion: a.schemaVersion ?? null,
+      ...(a.metadata ? { metadata: { ...a.metadata } } : {})
+    })),
+    evidenceTables: view.evidenceTables.map((t) => ({
+      tableId: t.tableId,
+      title: t.title,
+      columns: [...t.columns],
+      rows: t.rows,
+      totalRows: t.totalRows,
+      truncated: t.truncated,
+      exportTicket: t.exportTicket ?? null,
+      scopeCode: t.scopeCode ?? t.spaceCode ?? null,
+      scopeName: t.scopeName ?? t.spaceName ?? null,
+      spaceCode: t.spaceCode ?? t.scopeCode ?? null,
+      spaceName: t.spaceName ?? t.scopeName ?? null,
+      maskedColumns: [...(t.maskedColumns ?? [])]
+    })),
+    citations: [...view.citations],
+    sqlTrace: view.sqlTrace ? { ...view.sqlTrace } : null,
+    evidenceMeta: { ...view.evidenceMeta },
+    contextCompacted: view.contextCompacted ? { ...view.contextCompacted } : null,
+    pendingHitl: view.pendingHitl
+      ? {
+          ...view.pendingHitl,
+          options: (view.pendingHitl.options ?? []).map((opt) => ({
+            ...opt,
+            ...(opt.metadata ? { metadata: { ...opt.metadata } } : {})
+          })),
+          ...(view.pendingHitl.fields
+            ? {
+                fields: view.pendingHitl.fields.map((f) => ({
+                  ...f,
+                  ...(f.options ? { options: f.options.map((o) => ({ ...o })) } : {})
+                }))
+              }
+            : {}),
+          ...(view.pendingHitl.initialValues ? { initialValues: { ...view.pendingHitl.initialValues } } : {}),
+          ...(view.pendingHitl.metadata ? { metadata: { ...view.pendingHitl.metadata } } : {})
+        }
+      : null,
+    tasks: Object.values(view.tasks).map((t) => ({ ...t })),
+    totalMs: view.totalMs ?? null,
+    totalSteps: view.totalSteps ?? null,
+    usage: { ...view.usage },
+    telemetry: view.telemetry ? { ...view.telemetry } : null,
+    error: view.error ? { ...view.error } : null
   };
 }
 

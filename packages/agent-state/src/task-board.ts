@@ -37,6 +37,7 @@ export interface TaskBoardControllerOptions {
 }
 
 const ACTIVE_STATUSES = new Set(["queued", "running"]);
+const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(["succeeded", "failed", "cancelled", "interrupted", "expired"]);
 
 function matchesFilter(task: AsyncTaskRecord, filter: TaskBoardFilter): boolean {
   if (filter.status && filter.status !== "all" && task.status !== filter.status) {
@@ -104,6 +105,9 @@ function buildState(
 export class TaskBoardController {
   private readonly tasksMap = new Map<string, AsyncTaskRecord>();
   private readonly liveOverrides = new Map<string, Partial<AsyncTaskRecord>>();
+  /** 记录实时 SSE 触达任务的逻辑序号，防 refresh 在途竞态与跨会话串台 */
+  private readonly liveTouched = new Map<string, number>();
+  private liveSeq = 0;
   private filter: TaskBoardFilter = {};
   private page = 1;
   private pageSize = 20;
@@ -237,6 +241,7 @@ export class TaskBoardController {
       return this.refreshInFlight;
     }
     const epoch = ++this.refreshEpoch;
+    const refreshStartSeq = this.liveSeq;
     this.refreshInFlightKey = targetKey;
     const runPromise = (async () => {
       this.loading = true;
@@ -248,13 +253,47 @@ export class TaskBoardController {
           return;
         }
         const prevSnapshot = new Map(this.tasksMap);
+        const serverUids = new Set<string>();
         this.tasksMap.clear();
         for (const item of list) {
+          serverUids.add(item.taskUid);
           const prev = prevSnapshot.get(item.taskUid);
           const merged = mergeTaskRecord(prev, item);
           this.tasksMap.set(item.taskUid, merged);
+          if (TERMINAL_TASK_STATUSES.has(merged.status)) {
+            this.liveOverrides.delete(item.taskUid);
+          }
+          const touchedSeq = this.liveTouched.get(item.taskUid);
+          if (touchedSeq !== undefined && touchedSeq <= refreshStartSeq) {
+            this.liveTouched.delete(item.taskUid);
+          }
           if (prev) {
             this.notifyIfNewlySucceeded(prev, merged);
+          }
+        }
+        // 保留尚未进入服务端快照的近期 SSE 实时任务，并按 conversationUid 隔离防止跨会话串台
+        for (const [uid, touchedSeq] of Array.from(this.liveTouched.entries())) {
+          if (serverUids.has(uid)) {
+            continue;
+          }
+          const liveRec = prevSnapshot.get(uid);
+          if (!liveRec) {
+            this.liveTouched.delete(uid);
+            continue;
+          }
+          const sameConversation =
+            !conversationUid || !liveRec.conversationUid || liveRec.conversationUid === conversationUid;
+          if (sameConversation) {
+            this.tasksMap.set(uid, liveRec);
+          }
+          if (touchedSeq <= refreshStartSeq && TERMINAL_TASK_STATUSES.has(liveRec.status)) {
+            this.liveTouched.delete(uid);
+          }
+        }
+        // 同步清理已不存在于账本中的过期覆盖项
+        for (const uid of Array.from(this.liveOverrides.keys())) {
+          if (!this.tasksMap.has(uid)) {
+            this.liveOverrides.delete(uid);
           }
         }
         this.loading = false;
@@ -293,16 +332,21 @@ export class TaskBoardController {
    */
   applyFrame(frame: SseEventFrame): void {
     if (frame.event === "async_task_created") {
-      const p = frame.payload as AsyncTaskCreatedPayload;
+      const p = frame.payload as AsyncTaskCreatedPayload & { conversationUid?: string | null };
       const prev = this.tasksMap.get(p.taskUid);
       const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
         taskType: p.taskType,
         title: p.title,
         status: p.status,
+        ...(p.conversationUid ? { conversationUid: p.conversationUid } : {}),
         summaryPayload: p.summaryPayload
       });
       this.tasksMap.set(p.taskUid, merged);
+      this.liveTouched.set(p.taskUid, ++this.liveSeq);
+      if (TERMINAL_TASK_STATUSES.has(merged.status)) {
+        this.liveOverrides.delete(p.taskUid);
+      }
       this.notifyIfNewlySucceeded(prev, merged);
       this.emit();
       this.ensureAutoRefreshTimer();
@@ -310,17 +354,22 @@ export class TaskBoardController {
     }
 
     if (frame.event === "async_task_updated") {
-      const p = frame.payload as AsyncTaskUpdatedPayload;
+      const p = frame.payload as AsyncTaskUpdatedPayload & { conversationUid?: string | null };
       const prev = this.tasksMap.get(p.taskUid);
       const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
         status: p.status,
         stage: p.stage,
         progressPct: p.progressPct ?? undefined,
+        ...(p.conversationUid ? { conversationUid: p.conversationUid } : {}),
         artifact: p.artifact,
         errorMessage: p.errorMessage
       });
       this.tasksMap.set(p.taskUid, merged);
+      this.liveTouched.set(p.taskUid, ++this.liveSeq);
+      if (TERMINAL_TASK_STATUSES.has(merged.status)) {
+        this.liveOverrides.delete(p.taskUid);
+      }
       this.notifyIfNewlySucceeded(prev, merged);
       this.emit();
       if (ACTIVE_STATUSES.has(merged.status)) {
@@ -398,10 +447,14 @@ export class TaskBoardController {
   async cancelTask(client: AgentClient, taskUid: string): Promise<boolean> {
     const res = await client.cancelTask(taskUid);
     if (res.cancelled) {
+      this.liveOverrides.delete(taskUid);
       const prev = this.tasksMap.get(taskUid);
       if (prev) {
         this.tasksMap.set(taskUid, { ...prev, status: "cancelled" });
         this.emit();
+        if (this.state.activeCount === 0) {
+          this.clearRefreshTimer();
+        }
       }
     }
     return res.cancelled;
