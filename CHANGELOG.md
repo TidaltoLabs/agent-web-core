@@ -2,6 +2,11 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.3] - 2026-12-13
+
+### Added & Changed
+- 升级对齐 `@tidaltolabs/agent-protocol@1.0.0-beta.3`，随 `TidaltoLabs/agent-kit` 全生态统一发布 `v1.0.0-beta.3`（npm `beta` tag），功能与归约逻辑与 `v1.0.0-beta.2` 保持一致。
+
 ## [1.0.0-beta.2] - 2026-12-13
 
 ### Added & Changed

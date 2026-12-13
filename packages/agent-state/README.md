@@ -6,12 +6,12 @@
 
 ## 安装
 
-当前 `latest` 稳定线为 `0.5.0`，`v1.0.0-beta.2` 发布于 npm `beta` dist-tag：
+当前 `latest` 稳定线为 `0.5.0`，`v1.0.0-beta.3` 发布于 npm `beta` dist-tag：
 
 ```bash
 pnpm add @tidaltolabs/agent-protocol@beta @tidaltolabs/agent-client@beta @tidaltolabs/agent-state@beta
 # 或精确锁定版本
-pnpm add @tidaltolabs/agent-protocol@1.0.0-beta.2 @tidaltolabs/agent-client@1.0.0-beta.2 @tidaltolabs/agent-state@1.0.0-beta.2
+pnpm add @tidaltolabs/agent-protocol@1.0.0-beta.3 @tidaltolabs/agent-client@1.0.0-beta.3 @tidaltolabs/agent-state@1.0.0-beta.3
 ```
 
 ## 核心导出与 `v1.0.0-beta.2` 状态机契约
