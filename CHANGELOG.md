@@ -2,7 +2,7 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
-## [1.0.0-beta.7] - Unreleased
+## [1.0.0-beta.7] - 2026-12-14
 
 ### 新增与修复
 - **无头 HITL 表单控制与消死锁（`packages/agent-state/src/hitl-form.ts`）**：
