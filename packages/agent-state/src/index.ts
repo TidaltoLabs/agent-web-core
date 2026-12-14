@@ -21,6 +21,25 @@ export {
 } from "./task-board.js";
 export { TurnController, type SubscribeOptions, type TurnStateListener } from "./turn-controller.js";
 export {
+  groupSubagentAuditSteps,
+  type AuditStepInput,
+  type GroupSubagentAuditStepsOptions
+} from "./audit-steps.js";
+export {
+  DEFAULT_PROTECTED_HITL_KEYS,
+  buildSafeHitlResolution,
+  createInitialHitlFormValues,
+  getHitlRevisionMeta,
+  hasHitlFormChanges,
+  isHitlTurnResolved,
+  stripProtectedHitlKeys,
+  validateHitlFormValues,
+  type BuildSafeHitlResolutionParams,
+  type HitlRevisionMeta,
+  type HitlTurnResolutionCheckInput,
+  type IsHitlTurnResolvedOptions
+} from "./hitl-form.js";
+export {
   createInitialTurnState,
   dedupeTurnDeliverables,
   dehydrateTurnState,

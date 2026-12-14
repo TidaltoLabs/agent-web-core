@@ -14,6 +14,7 @@ import {
   reduceTurnFrame,
   type TurnViewState
 } from "./turn-reducer.js";
+import { buildSafeHitlResolution } from "./hitl-form.js";
 
 export type TurnStateListener = (state: TurnViewState) => void;
 
@@ -199,38 +200,24 @@ export class TurnController {
     values: Record<string, unknown>,
     selectedOptionIds?: string[],
     approved?: boolean,
-    options?: { action?: HitlAction; customInput?: string | null }
+    options?: {
+      action?: HitlAction;
+      customInput?: string | null;
+      extraProtectedKeys?: ReadonlyArray<string>;
+    }
   ): HitlResolution | null {
     const pending = this.state.pendingHitl;
     if (!pending) {
       return null;
     }
-    const resolvedAction: HitlAction =
-      options?.action ?? (approved === false ? "cancel" : "confirm");
-    let primaryOptionId: string;
-    if (resolvedAction === "cancel") {
-      primaryOptionId = selectedOptionIds?.[0] ?? "cancel";
-    } else if (Array.isArray(selectedOptionIds) && selectedOptionIds.length === 0) {
-      primaryOptionId = options?.customInput?.trim() ? "custom" : "";
-    } else {
-      primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
-    }
-    const resolvedApproved =
-      resolvedAction === "cancel" ? false : (approved ?? true);
-    return {
-      requestId: pending.requestId,
-      selectedOptionId: primaryOptionId,
-      ...(selectedOptionIds && selectedOptionIds.length > 0
-        ? { selectedOptionIds: [...selectedOptionIds] }
-        : {}),
-      approved: resolvedApproved,
-      action: resolvedAction,
-      ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
-      payload: {
-        values: { ...values },
-        ...(selectedOptionIds ? { selectedOptionIds: [...selectedOptionIds] } : {})
-      }
-    };
+    return buildSafeHitlResolution(pending, {
+      values,
+      selectedOptionIds,
+      approved,
+      action: options?.action,
+      customInput: options?.customInput,
+      extraProtectedKeys: options?.extraProtectedKeys
+    });
   }
 
   /**

@@ -2,7 +2,16 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
-## [1.0.0-beta.6] - Unreleased
+## [1.0.0-beta.7] - Unreleased
+
+### 新增与修复
+- **无头 HITL 表单控制与消死锁（`packages/agent-state/src/hitl-form.ts`）**：
+  - 导出 `DEFAULT_PROTECTED_HITL_KEYS`、`getHitlRevisionMeta`、`stripProtectedHitlKeys`、`createInitialHitlFormValues`、`validateHitlFormValues`、`hasHitlFormChanges`、`isHitlTurnResolved` 与 `buildSafeHitlResolution`；
+  - 严格 `camelCase` 读取无 `0.x` 垫片，修复 `Number(false) === 0` 布尔漏过校验漏洞，并在 `revisionsExhausted && action === "confirm"` 时强制剥离残留 `customInput` 根治修订上限死锁；`TurnController.buildFormHitlResolution` 降为薄封装复用；
+- **并发子代理审计步骤同构归组（`packages/agent-state/src/audit-steps.ts`）**：
+  - 新增导出 `groupSubagentAuditSteps`（输出与 `hydrateTurnState()` 100% 同构的 `SnapshotStepRecord[]`），维护 `claimedRoots` 按 `maxIdx` 升序绑定，彻底修复并发双子代理折叠到同一根步骤的缺陷，支持 `"synthesize" | "first_substep" | "flatten"` 三种孤立子步骤兜底策略。
+
+## [1.0.0-beta.6] - 2026-12-14
 
 ### Removed (Breaking - RC API 预冻结与旧兼容清理)
 - **强类型契约唯一化**：
