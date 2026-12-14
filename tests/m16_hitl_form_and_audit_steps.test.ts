@@ -255,6 +255,21 @@ describe("M16 (1.0.0-beta.7) hitl-form 与 groupSubagentAuditSteps 验证", () =
       revisionsExhausted: false,
       draftId: null
     });
+    // Py-TS 接缝：agent-plugins 发出 camelCase `round`，须与 `roundNum` 同等识别
+    expect(
+      getHitlRevisionMeta({
+        requestId: "draft_py_seam",
+        kind: "form",
+        prompt: "Py 接缝测试",
+        options: [],
+        metadata: { round: 2, maxRevisions: 3 }
+      })
+    ).toEqual({
+      roundNum: 2,
+      maxRevisions: 3,
+      revisionsExhausted: false,
+      draftId: null
+    });
     expect(validateHitlFormValues(edgeReq, { limit: "   " })).toHaveProperty("limit");
     expect(validateHitlFormValues(edgeReq, { limit: [] })).toHaveProperty("limit");
 

@@ -103,7 +103,7 @@ function parseFiniteNumeric(raw: unknown): number | null {
  */
 export function getHitlRevisionMeta(request: HitlRequestPayload | null | undefined): HitlRevisionMeta {
   const meta = (request?.metadata ?? {}) as Record<string, unknown>;
-  const rawRound = parseFiniteNumeric(meta.roundNum);
+  const rawRound = parseFiniteNumeric(meta.roundNum ?? meta.round);
   const roundNum = rawRound !== null && rawRound >= 1 ? Math.floor(rawRound) : 1;
   const rawMax = parseFiniteNumeric(meta.maxRevisions);
   const maxRevisions = rawMax !== null && rawMax >= 0 ? Math.floor(rawMax) : 2;
