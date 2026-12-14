@@ -1,8 +1,8 @@
 import type { SseEventFrame } from "@tidaltolabs/agent-protocol";
 
-export interface FrameBatcherOptions {
+export interface FrameBatcherOptions<T = SseEventFrame> {
   /** 判断哪些高频率帧允许延迟合帧（默认仅合并 thinking_delta 与 content_delta）。 */
-  isBatchableFrame?: (frame: SseEventFrame) => boolean;
+  isBatchableFrame?: (frame: T) => boolean;
   /** 可选自定义调度函数（默认浏览器优先使用 requestAnimationFrame，非浏览器环境回退 16ms setTimeout）。 */
   scheduleFrame?: (flushCallback: () => void) => () => void;
   /** 冷启动首帧是否零延迟立即同步刷出（默认 true），随后进入帧冷却合并窗口。 */
@@ -38,11 +38,11 @@ function defaultSchedule(cb: () => void): () => void {
  */
 export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
   onFlush: (frames: T[]) => void,
-  options: FrameBatcherOptions = {}
+  options: FrameBatcherOptions<T> = {}
 ): FrameBatcher<T> {
   const isBatchable =
     options.isBatchableFrame ??
-    ((frame: unknown) => DEFAULT_BATCHABLE_EVENTS.has((frame as { event: string }).event));
+    ((frame: T) => DEFAULT_BATCHABLE_EVENTS.has(frame.event));
   const schedule = options.scheduleFrame ?? defaultSchedule;
   const leadingImmediate = options.leadingImmediate ?? true;
 
@@ -71,7 +71,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
   };
 
   const push = (frame: T) => {
-    if (!isBatchable(frame as unknown as SseEventFrame)) {
+    if (!isBatchable(frame)) {
       flush();
       onFlush([frame]);
       return;

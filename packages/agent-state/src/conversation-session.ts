@@ -221,7 +221,7 @@ export class ConversationSessionController {
   }
 
   private handleIncomingFrame = (frame: SseEventFrame): void => {
-    this.taskBoard?.applyFrame(frame);
+    this.taskBoard?.applyFrame(frame, this.state.currentConversationUid ?? undefined);
     this.externalOnFrame?.(frame);
     if (this.batchFrames) {
       if (!this.batcher) {
@@ -238,7 +238,12 @@ export class ConversationSessionController {
   /**
    * 刷新当前用户会话列表。
    */
-  async loadConversations(params?: { mode?: string; limit?: number; offset?: number }): Promise<ConversationSummary[]> {
+  async loadConversations(params?: {
+    mode?: string;
+    groupName?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ConversationSummary[]> {
     this.patchState({ loadingConversations: true, error: null });
     try {
       const list = await this.client.listConversations(params);
@@ -404,6 +409,12 @@ export class ConversationSessionController {
       ...(options.metadata ? { metadata: options.metadata } : {})
     };
 
+    let hasReceivedFrame = false;
+    const onTurnFrame = (frame: SseEventFrame) => {
+      hasReceivedFrame = true;
+      this.handleIncomingFrame(frame);
+    };
+
     try {
       let resolvedCid = targetCid ?? "";
       if (options.directStream) {
@@ -411,7 +422,7 @@ export class ConversationSessionController {
           pathname: options.directPathname,
           signal: ac.signal,
           autoResumeOnDisconnect: true,
-          onFrame: this.handleIncomingFrame,
+          onFrame: onTurnFrame,
           onReconnect: this.externalOnReconnect
         });
         if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
@@ -433,7 +444,7 @@ export class ConversationSessionController {
         await this.client.streamRun(started.runId, {
           conversationUid: resolvedCid,
           signal: ac.signal,
-          onFrame: this.handleIncomingFrame,
+          onFrame: onTurnFrame,
           onReconnect: this.externalOnReconnect
         });
         if (ac.signal.aborted || this.disposed || epoch !== this.opEpoch) {
@@ -474,7 +485,12 @@ export class ConversationSessionController {
         this.patchState({ streaming: false, activeRunId: null });
         return targetCid ?? this.state.currentConversationUid ?? "";
       }
+      // 尚未收到任何服务端事件帧（如 startTurn 校验失败/并发冲突）时回滚乐观插入的用户消息
+      const nextTurns = hasReceivedFrame
+        ? this.state.turns
+        : this.state.turns.filter((t) => t.id !== optimisticUserTurn.id);
       this.patchState({
+        turns: nextTurns,
         streaming: false,
         activeRunId: null,
         error: err instanceof Error ? err.message : String(err)
@@ -487,11 +503,16 @@ export class ConversationSessionController {
    * 便捷提交当前挂起的 HITL 选择或动态表单并推进下一轮执行。
    */
   async submitHitl(resolution: HitlResolution, message?: string): Promise<string> {
+    const selectedText =
+      resolution.selectedOptionIds && resolution.selectedOptionIds.length > 0
+        ? resolution.selectedOptionIds.join(",")
+        : undefined;
     const fallbackMessage =
       (resolution.customInput && resolution.customInput.trim()) ||
       resolution.selectedOptionId ||
+      selectedText ||
       resolution.action ||
-      "";
+      "确认提交";
     return this.sendMessage(message ?? fallbackMessage, {
       hitlResolution: resolution
     });

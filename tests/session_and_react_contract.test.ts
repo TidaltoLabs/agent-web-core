@@ -208,6 +208,7 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     expect(ctrl.buildFormHitlResolution({ title: "我的方案" }, ["opt1"])).toEqual({
       requestId: "req_form",
       selectedOptionId: "opt1",
+      selectedOptionIds: ["opt1"],
       approved: true,
       action: "confirm",
       payload: {
@@ -387,5 +388,160 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     expect(resumedCalled).toBe(true);
     expect(session.getState().streaming).toBe(false);
     session.dispose();
+  });
+
+  it("b6 RC 修补回归：status 不抢跑、粘性脱敏、证据空数组保留、运行步 ok=null、错误解析、Last-Event-ID 与失败回滚", async () => {
+    // 1. phase_changed 不抢先翻转终态 status，保留给 done.finishReason 精确落定
+    let view = createInitialTurnState();
+    view = reduceTurnFrame(view, makeFrame("run_started", { seq: 1, runId: "r_b6", conversationUid: "c_b6", mode: "default" }));
+    view = reduceTurnFrame(view, makeFrame("step_start", {
+      seq: 2,
+      stepId: "s1",
+      toolName: "q",
+      title: "查询",
+      toolCallId: "tc1",
+      parentStepId: "root1",
+      subagentId: "sub1",
+      subagentTitle: "子代理",
+      isMeta: true
+    }));
+    view = reduceTurnFrame(view, makeFrame("step_end", { seq: 3, stepId: "s1", status: "ok", latencyMs: 10, masked: true }));
+    view = reduceTurnFrame(view, makeFrame("step_end", { seq: 4, stepId: "s1", status: "ok", latencyMs: 15, masked: false }));
+    expect(view.steps[0]?.toolCallId).toBe("tc1");
+    expect(view.steps[0]?.parentStepId).toBe("root1");
+    expect(view.steps[0]?.subagentId).toBe("sub1");
+    expect(view.steps[0]?.subagentTitle).toBe("子代理");
+    expect(view.steps[0]?.isMeta).toBe(true);
+    expect(view.steps[0]?.masked).toBe(true);
+
+    view = reduceTurnFrame(view, makeFrame("subagent_step", {
+      seq: 5,
+      parentStepId: "s1",
+      subagentId: "sub1",
+      subagentTitle: "子代理",
+      stepId: "ss1",
+      status: "running",
+      title: "拉取",
+      summary: "初始摘要"
+    }));
+    view = reduceTurnFrame(view, makeFrame("subagent_step", {
+      seq: 6,
+      parentStepId: "s1",
+      subagentId: "sub1",
+      subagentTitle: "子代理",
+      stepId: "ss1",
+      status: "ok",
+      title: "拉取",
+      summary: null
+    }));
+    expect(view.steps[0]?.subagentSteps[0]?.summary).toBe("初始摘要");
+
+    view = reduceTurnFrame(view, makeFrame("evidence_meta", { seq: 7, citations: [{ id: "c1", title: "文档1" }] }));
+    view = reduceTurnFrame(view, makeFrame("evidence_meta", { seq: 8, citations: [] }));
+    expect(view.citations).toHaveLength(1);
+
+    view = reduceTurnFrame(view, makeFrame("phase_changed", { seq: 9, fromPhase: "ingress", toPhase: "done", reason: "refuse", step: 1 }));
+    expect(view.phase).toBe("done");
+    expect(view.status).toBe("streaming");
+    view = reduceTurnFrame(view, makeFrame("done", { seq: 10, finishReason: "refused", usage: {} }));
+    expect(view.status).toBe("refused");
+
+    // 2. hydrateTurnState 保留 running 步骤 ok=null
+    const hydratedRunning = hydrateTurnState({
+      runId: "r_h",
+      conversationUid: "c_h",
+      mode: "default",
+      status: "streaming",
+      content: "",
+      steps: [{ stepId: "sr", toolName: "t", title: "running", status: "running", latencyMs: 0, masked: false }]
+    } as TurnSnapshot);
+    expect(hydratedRunning.steps[0]?.ok).toBeNull();
+
+    // 3. TaskBoardController 会话绑定屏蔽跨会话帧串台
+    const board = new TaskBoardController();
+    board.bindConversation("conv_A");
+    board.applyFrame(makeFrame("async_task_created", { seq: 11, taskUid: "t_other", taskType: "pdf", title: "B", status: "queued" }), "conv_B");
+    expect(board.getState().tasks).toHaveLength(0);
+    board.applyFrame(makeFrame("async_task_created", { seq: 12, taskUid: "t_mine", taskType: "pdf", title: "A", status: "queued" }), "conv_A");
+    expect(board.getState().tasks).toHaveLength(1);
+
+    // 4. AgentClient 错误头解析/422 detail/retryable 严格判定、GET 无 Content-Type、Last-Event-ID 与失败回滚
+    const seenRequests: Array<{ url: string; contentType: string | null; lastEventId: string | null }> = [];
+    let streamCalls = 0;
+    const rcClient = new AgentClient({
+      maxRetries: 1,
+      initialBackoffMs: 1,
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const h = new Headers(init?.headers);
+        seenRequests.push({
+          url,
+          contentType: h.get("content-type"),
+          lastEventId: h.get("last-event-id")
+        });
+        if (url === "/capabilities") {
+          return Response.json({ modes: [{ name: "default", maxSteps: 8 }] });
+        }
+        if (url.startsWith("/conversations?groupName=")) {
+          return Response.json([]);
+        }
+        if (url === "/runs" && init?.method === "POST") {
+          const bodyObj = JSON.parse(String(init.body));
+          if (bodyObj.message === "trigger_422") {
+            return new Response(
+              JSON.stringify({ detail: [{ loc: ["body", "message"], msg: "field required" }] }),
+              { status: 422, headers: { "X-Error-Code": "VALIDATION_ERROR" } }
+            );
+          }
+          if (bodyObj.message === "trigger_biz_400") {
+            return new Response(JSON.stringify({ code: 1001, message: "bad input" }), { status: 400 });
+          }
+        }
+        if (url.startsWith("/runs/r_rec/stream")) {
+          streamCalls += 1;
+          if (streamCalls === 1) {
+            return new Response(formatSseFrame("content_delta", { seq: 1, delta: "partial" }), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" }
+            });
+          }
+          return new Response(formatSseFrame("done", { seq: 2, finishReason: "stop", usage: {} }), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" }
+          });
+        }
+        return Response.json({});
+      }
+    });
+
+    const caps = await rcClient.getCapabilities();
+    expect(caps.modes[0]?.name).toBe("default");
+    const getCapReq = seenRequests.find((r) => r.url === "/capabilities");
+    expect(getCapReq?.contentType).toBeNull();
+
+    // 422 校验错误提取 X-Error-Code 与 loc: msg，且 retryable 为 false
+    await expect(rcClient.startTurn({ message: "trigger_422" })).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      retryable: false
+    });
+    // HTTP 400 + 业务 code=1001 不误判 retryable=true
+    await expect(rcClient.startTurn({ message: "trigger_biz_400" })).rejects.toMatchObject({
+      code: "1001",
+      retryable: false
+    });
+
+    // 断线续流携带 Last-Event-ID
+    const lastCursor = await rcClient.streamRun("r_rec");
+    expect(lastCursor).toBe(2);
+    const secondStreamReq = seenRequests.filter((r) => r.url.startsWith("/runs/r_rec/stream"))[1];
+    expect(secondStreamReq?.lastEventId).toBe("1");
+
+    // ConversationSessionController 失败回滚乐观 user turn & loadConversations 透传 groupName
+    const sess = new ConversationSessionController({ client: rcClient, batchFrames: false });
+    await sess.loadConversations({ groupName: "finance" });
+    expect(seenRequests.some((r) => r.url === "/conversations?groupName=finance")).toBe(true);
+    await expect(sess.sendMessage("trigger_422")).rejects.toThrow(/body\.message: field required/);
+    expect(sess.getState().turns).toHaveLength(0);
+    sess.dispose();
   });
 });

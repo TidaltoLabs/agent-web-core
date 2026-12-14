@@ -69,10 +69,23 @@ export interface ConversationDetailResponse {
   activeRunId?: string | null;
 }
 
+export interface ModeCapabilityItem {
+  name: string;
+  description?: string;
+  maxSteps?: number;
+  [k: string]: unknown;
+}
+
+export interface PluginCapabilityItem {
+  name: string;
+  version?: string;
+  [k: string]: unknown;
+}
+
 export interface CapabilitiesResponse {
-  modes: Array<Record<string, unknown>>;
-  capabilities?: Array<Record<string, unknown>>;
-  features?: Record<string, unknown>;
+  modes: ModeCapabilityItem[];
+  capabilities?: PluginCapabilityItem[];
+  features?: Record<string, boolean | unknown>;
 }
 
 export interface AuditListParams {
@@ -187,29 +200,45 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function parseEnvelopeError(bodyText: string, httpStatus: number): { code: string; message: string; retryable: boolean } {
+function parseEnvelopeError(
+  bodyText: string,
+  httpStatus: number,
+  errorCodeHeader?: string | null
+): { code: string; message: string; retryable: boolean } {
   const fallbackStatus = httpStatus || 500;
-  let code = `HTTP_${fallbackStatus}`;
+  let code = errorCodeHeader?.trim() || `HTTP_${fallbackStatus}`;
   let message = `HTTP ${fallbackStatus}`;
-  let statusCode = fallbackStatus;
   if (bodyText) {
     try {
       const json = JSON.parse(bodyText) as {
         code?: number | string;
         message?: string;
-        detail?: string | { code?: number | string; message?: string };
+        detail?:
+          | string
+          | { code?: number | string; message?: string }
+          | Array<{ loc?: unknown[]; msg?: string }>;
       };
       const detailObj =
         json.detail && typeof json.detail === "object" && !Array.isArray(json.detail) ? json.detail : null;
       const rawCode = json.code ?? detailObj?.code;
-      if (rawCode !== undefined) {
+      if (rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== "") {
         code = String(rawCode);
-        if (typeof rawCode === "number" && Number.isFinite(rawCode)) {
-          statusCode = rawCode;
+      }
+      let rawMsg: string | undefined =
+        json.message || detailObj?.message || (typeof json.detail === "string" ? json.detail : undefined);
+      if (!rawMsg && Array.isArray(json.detail)) {
+        const parts = json.detail
+          .map((item) => {
+            if (!item || typeof item !== "object") return "";
+            const loc = Array.isArray(item.loc) ? item.loc.map(String).join(".") : "";
+            const msg = typeof item.msg === "string" ? item.msg : "";
+            return loc && msg ? `${loc}: ${msg}` : msg || loc;
+          })
+          .filter(Boolean);
+        if (parts.length > 0) {
+          rawMsg = parts.join("; ");
         }
       }
-      const rawMsg =
-        json.message || detailObj?.message || (typeof json.detail === "string" ? json.detail : undefined);
       if (rawMsg) {
         message = String(rawMsg);
       } else {
@@ -222,7 +251,7 @@ function parseEnvelopeError(bodyText: string, httpStatus: number): { code: strin
   return {
     code,
     message,
-    retryable: statusCode >= 500 || statusCode === 429
+    retryable: fallbackStatus === 429 || (fallbackStatus >= 500 && fallbackStatus < 600)
   };
 }
 
@@ -356,10 +385,12 @@ export class AgentClient {
   }
 
   private async requestJson<T>(pathname: string, init: RequestInit = {}): Promise<T> {
-    const resp = await this.fetchWithAuthRetry(pathname, init, { "Content-Type": "application/json" });
+    const defaultHeaders: Record<string, string> =
+      init.body !== undefined ? { "Content-Type": "application/json" } : {};
+    const resp = await this.fetchWithAuthRetry(pathname, init, defaultHeaders);
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(text, resp.status);
+      const parsed = parseEnvelopeError(text, resp.status, resp.headers.get("x-error-code"));
       throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
         status: resp.status,
         retryable: parsed.retryable
@@ -416,11 +447,16 @@ export class AgentClient {
     resolution: HitlResolution,
     extra?: Omit<Partial<StartTurnRequest>, "conversationUid" | "hitlResolution">
   ): Promise<StartTurnResponse> {
+    const selectedText =
+      resolution.selectedOptionIds && resolution.selectedOptionIds.length > 0
+        ? resolution.selectedOptionIds.join(",")
+        : undefined;
     const fallbackMessage =
       (resolution.customInput && resolution.customInput.trim()) ||
       resolution.selectedOptionId ||
+      selectedText ||
       resolution.action ||
-      "";
+      "确认提交";
     return this.startTurn({
       ...extra,
       conversationUid,
@@ -531,7 +567,7 @@ export class AgentClient {
     // 支持服务端统一信封格式（HTTP 200 但返回 JSON 业务错，如并发 409）
     if (!resp.ok || contentType.includes("application/json")) {
       const rawText = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(rawText, resp.status);
+      const parsed = parseEnvelopeError(rawText, resp.status, resp.headers.get("x-error-code"));
       throw new AgentClientError(parsed.code, parsed.message, {
         status: resp.status,
         retryable: parsed.retryable
@@ -703,7 +739,10 @@ export class AgentClient {
             signal: options.signal,
             ...(credentials !== undefined ? { credentials } : {})
           },
-          { Accept: "text/event-stream" }
+          {
+            Accept: "text/event-stream",
+            ...(state.cursor > 0 ? { "Last-Event-ID": String(state.cursor) } : {})
+          }
         );
         return await this.consumeSseResponse(resp, state, options);
       } catch (err) {
@@ -807,7 +846,7 @@ export class AgentClient {
     });
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(text, resp.status);
+      const parsed = parseEnvelopeError(text, resp.status, resp.headers.get("x-error-code"));
       throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
         status: resp.status,
         retryable: parsed.retryable

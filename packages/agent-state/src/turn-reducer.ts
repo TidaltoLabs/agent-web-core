@@ -434,18 +434,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         ...(p.metadata ? { metadata: { ...p.metadata } } : {})
       };
       const nextPhase = isTurnPhase(p.toPhase) ? p.toPhase : state.phase;
-      let nextStatus = state.status;
-      if (nextPhase === "parked_hitl") {
-        nextStatus = "awaiting_hitl";
-      } else if (nextPhase === "cancelled") {
-        nextStatus = "cancelled";
-      } else if (nextPhase === "failed") {
-        nextStatus = "error";
-      } else if (nextPhase === "done") {
-        nextStatus = state.status === "refused" ? "refused" : "completed";
-      } else if (state.status === "idle") {
-        nextStatus = "streaming";
-      }
+      // phase_changed 仅负责迁移 phase/transitions，不抢先翻转终态 status（交由 done/error/hitl_request 帧精确落定）
+      const nextStatus: TurnPhaseStatus = state.status === "idle" ? "streaming" : state.status;
       return {
         ...nextBase,
         status: nextStatus,
@@ -614,8 +604,12 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                   status: p.status,
                   latencyMs: p.latencyMs,
                   ok: p.ok ?? (p.status === "ok" || p.status === "cached"),
+                  toolCallId: p.toolCallId ?? s.toolCallId ?? null,
+                  parentStepId: p.parentStepId ?? s.parentStepId ?? null,
+                  subagentId: p.subagentId ?? s.subagentId ?? null,
+                  subagentTitle: p.subagentTitle ?? s.subagentTitle ?? null,
                   resultSummary: p.resultSummary ?? s.resultSummary ?? null,
-                  masked: p.masked ?? s.masked ?? false,
+                  masked: Boolean(s.masked) || Boolean(p.masked),
                   summary: p.summary ?? s.summary ?? null,
                   errorCode: p.errorCode ?? null
                 }
@@ -627,11 +621,15 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               stepId: p.stepId,
               toolName: p.stepId,
               title: p.stepId,
+              toolCallId: p.toolCallId ?? null,
+              parentStepId: p.parentStepId ?? null,
+              subagentId: p.subagentId ?? null,
+              subagentTitle: p.subagentTitle ?? null,
               status: p.status,
               latencyMs: p.latencyMs,
               ok: p.ok ?? (p.status === "ok" || p.status === "cached"),
               resultSummary: p.resultSummary ?? null,
-              masked: p.masked ?? false,
+              masked: Boolean(p.masked),
               summary: p.summary ?? null,
               errorCode: p.errorCode ?? null,
               expanded: false,
@@ -660,12 +658,12 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               subagentTitle: p.subagentTitle,
               title: p.title,
               status: p.status,
-              summary: p.summary !== undefined ? p.summary : (prevSub?.summary ?? null),
-              toolName: p.toolName !== undefined ? p.toolName : (prevSub?.toolName ?? null),
-              latencyMs: p.latencyMs !== undefined ? p.latencyMs : (prevSub?.latencyMs ?? null),
-              ok: p.ok !== undefined ? p.ok : (prevSub?.ok ?? null),
-              errorCode: p.errorCode !== undefined ? p.errorCode : (prevSub?.errorCode ?? null),
-              argsSummary: p.argsSummary !== undefined ? p.argsSummary : (prevSub?.argsSummary ?? null)
+              summary: p.summary != null ? p.summary : (prevSub?.summary ?? null),
+              toolName: p.toolName != null ? p.toolName : (prevSub?.toolName ?? null),
+              latencyMs: p.latencyMs != null ? p.latencyMs : (prevSub?.latencyMs ?? null),
+              ok: p.ok != null ? p.ok : (prevSub?.ok ?? null),
+              errorCode: p.errorCode != null ? p.errorCode : (prevSub?.errorCode ?? null),
+              argsSummary: p.argsSummary != null ? p.argsSummary : (prevSub?.argsSummary ?? null)
             };
             const nextSubs =
               subIdx === -1
@@ -719,7 +717,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
             chartId: p.chartId,
             chartType: p.chartType,
             title: p.title,
-            option: p.option,
+            option: p.option ?? {},
             diagramCode: p.diagramCode ?? null
           }
         }
@@ -768,7 +766,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       const p = frame.payload as EvidenceMetaPayload;
       return {
         ...nextBase,
-        citations: p.citations ?? state.citations,
+        citations: p.citations && p.citations.length > 0 ? p.citations : state.citations,
         sqlTrace: p.sqlTrace !== undefined ? p.sqlTrace : state.sqlTrace,
         evidenceMeta: p.metadata ? { ...state.evidenceMeta, ...p.metadata } : state.evidenceMeta
       };
@@ -977,7 +975,7 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       masked: s.masked ?? false,
       hidden: Boolean(s.hidden),
       isMeta: Boolean(s.isMeta),
-      ok: s.ok ?? (s.status === "ok" || s.status === "cached"),
+      ok: s.ok ?? (s.status === "running" ? null : s.status === "ok" || s.status === "cached"),
       status: s.status,
       latencyMs: s.latencyMs,
       summary: s.summary ?? null,

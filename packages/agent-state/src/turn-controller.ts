@@ -165,6 +165,9 @@ export class TurnController {
     return {
       requestId: pending.requestId,
       selectedOptionId: primaryOptionId,
+      ...(selectedOptionIds && selectedOptionIds.length > 0
+        ? { selectedOptionIds: [...selectedOptionIds] }
+        : {}),
       approved: resolvedApproved,
       action: resolvedAction,
       ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),

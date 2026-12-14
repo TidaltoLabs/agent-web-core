@@ -121,6 +121,7 @@ export class TaskBoardController {
   private refreshInFlightKey: string | null = null;
   private refreshEpoch = 0;
   private consecutiveErrors = 0;
+  private boundConversationUid: string | null = null;
   private autoRefreshCtx: {
     client: AgentClient;
     conversationUid?: string;
@@ -233,9 +234,17 @@ export class TaskBoardController {
   }
 
   /**
+   * 显式绑定或切换当前任务看板所属的会话标识，屏蔽来自其他会话的迟到/串台实时任务帧。
+   */
+  bindConversation(conversationUid: string | null): void {
+    this.boundConversationUid = conversationUid ?? null;
+  }
+
+  /**
    * 同步服务端全量任务列表快照并覆盖本地账本。
    */
   async refresh(client: AgentClient, conversationUid?: string): Promise<void> {
+    this.boundConversationUid = conversationUid ?? null;
     const targetKey = conversationUid ?? "__ALL__";
     if (this.refreshInFlight && this.refreshInFlightKey === targetKey) {
       return this.refreshInFlight;
@@ -330,16 +339,20 @@ export class TaskBoardController {
   /**
    * 消费来自对话流中的 async_task_created / async_task_updated 事件帧并增量更新任务看板。
    */
-  applyFrame(frame: SseEventFrame): void {
+  applyFrame(frame: SseEventFrame, fallbackConversationUid?: string): void {
     if (frame.event === "async_task_created") {
       const p = frame.payload as AsyncTaskCreatedPayload & { conversationUid?: string | null };
+      const targetConv = p.conversationUid ?? fallbackConversationUid;
+      if (this.boundConversationUid && targetConv && targetConv !== this.boundConversationUid) {
+        return;
+      }
       const prev = this.tasksMap.get(p.taskUid);
       const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
         taskType: p.taskType,
         title: p.title,
         status: p.status,
-        ...(p.conversationUid ? { conversationUid: p.conversationUid } : {}),
+        ...(targetConv ? { conversationUid: targetConv } : {}),
         summaryPayload: p.summaryPayload
       });
       this.tasksMap.set(p.taskUid, merged);
@@ -356,12 +369,16 @@ export class TaskBoardController {
     if (frame.event === "async_task_updated") {
       const p = frame.payload as AsyncTaskUpdatedPayload & { conversationUid?: string | null };
       const prev = this.tasksMap.get(p.taskUid);
+      const targetConv = p.conversationUid ?? prev?.conversationUid ?? fallbackConversationUid;
+      if (this.boundConversationUid && targetConv && targetConv !== this.boundConversationUid) {
+        return;
+      }
       const merged = mergeTaskRecord(prev, {
         taskUid: p.taskUid,
         status: p.status,
         stage: p.stage,
         progressPct: p.progressPct ?? undefined,
-        ...(p.conversationUid ? { conversationUid: p.conversationUid } : {}),
+        ...(targetConv ? { conversationUid: targetConv } : {}),
         artifact: p.artifact,
         errorMessage: p.errorMessage
       });
@@ -417,6 +434,7 @@ export class TaskBoardController {
   ): () => void {
     this.clearRefreshTimer();
     this.consecutiveErrors = 0;
+    this.boundConversationUid = options.conversationUid ?? null;
     this.autoRefreshCtx = {
       client,
       conversationUid: options.conversationUid,
