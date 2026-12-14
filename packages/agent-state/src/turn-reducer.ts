@@ -390,7 +390,7 @@ function shouldRescanPlaceholders(content: string, delta: string): boolean {
  * 若帧序号不大于 lastSeq（且 lastSeq > 0），将安全幂等跳过。
  */
 export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): TurnViewState {
-  if (frame.seq <= state.lastSeq && state.lastSeq > 0) {
+  if (frame.event !== "run_started" && frame.seq <= state.lastSeq && state.lastSeq > 0) {
     return state;
   }
 
@@ -402,8 +402,19 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
   switch (frame.event) {
     case "run_started": {
       const p = frame.payload as RunStartedPayload;
+      if (state.runId === p.runId && frame.seq <= state.lastSeq && state.lastSeq > 0) {
+        return state;
+      }
+      const isNewRun = state.runId !== null && state.runId !== p.runId;
+      const baseState: TurnViewState = isNewRun
+        ? {
+            ...createInitialTurnState(),
+            ...(state.extra !== undefined ? { extra: state.extra } : {}),
+            lastSeq: frame.seq
+          }
+        : nextBase;
       return {
-        ...nextBase,
+        ...baseState,
         runId: p.runId,
         conversationUid: p.conversationUid,
         mode: p.mode,

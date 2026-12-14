@@ -10,6 +10,8 @@ export {
   type CreateConversationRequest,
   type HitlAction,
   type HitlResolution,
+  type ModeCapabilityItem,
+  type PluginCapabilityItem,
   type StartTurnRequest,
   type StartTurnResponse,
   type StreamReconnectEvent,

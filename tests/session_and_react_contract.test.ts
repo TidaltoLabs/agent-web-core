@@ -1,10 +1,15 @@
 import { formatSseFrame, parseSseFrame, type CanonicalMessage, type TurnSnapshot } from "@tidaltolabs/agent-protocol";
 import { describe, expect, it } from "vitest";
-import { AgentClient } from "../packages/agent-client/src/index.js";
+import {
+  AgentClient,
+  type ModeCapabilityItem,
+  type PluginCapabilityItem
+} from "../packages/agent-client/src/index.js";
 import {
   ConversationSessionController,
   TaskBoardController,
   TurnController,
+  createFrameBatcher,
   createInitialTurnState,
   dedupeTurnDeliverables,
   hydrateTurnState,
@@ -543,5 +548,181 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     await expect(sess.sendMessage("trigger_422")).rejects.toThrow(/body\.message: field required/);
     expect(sess.getState().turns).toHaveLength(0);
     sess.dispose();
+  });
+
+  it("b6-r2：cancelActiveRun 收敛态、跨会话同步绑定、水合续流防污染、任务竞态与重连耗尽不可重试", async () => {
+    const _modeTypeCheck: ModeCapabilityItem = { name: "default", description: "d", maxSteps: 6, toolPacks: [] };
+    const _pluginTypeCheck: PluginCapabilityItem = { name: "pdf", title: "PDF" };
+    expect(_modeTypeCheck.name).toBe("default");
+    expect(_pluginTypeCheck.name).toBe("pdf");
+
+    // 1. FrameBatcher 在同步调度器下不得卡死后续帧
+    const flushed: string[] = [];
+    const syncBatcher = createFrameBatcher<string>(
+      (batch) => {
+        flushed.push(...batch);
+      },
+      { schedule: (fn) => { fn(); return () => {}; } }
+    );
+    syncBatcher.push("a");
+    syncBatcher.push("b");
+    expect(flushed).toEqual(["a", "b"]);
+
+    // 2. TurnController.buildFormHitlResolution 空多选/取消不再误填首个未勾选 option
+    const ctrlHitl = new TurnController();
+    ctrlHitl.applyFrame(
+      makeFrame("hitl_request", {
+        seq: 1,
+        requestId: "r_h1",
+        kind: "clarification",
+        prompt: "请选择",
+        multiSelect: true,
+        options: [{ id: "opt_0", label: "选项零" }]
+      })
+    );
+    expect(
+      ctrlHitl.buildFormHitlResolution({}, [], true, { action: "confirm", customInput: "手填要求" })?.selectedOptionId
+    ).toBe("custom");
+    expect(ctrlHitl.buildFormHitlResolution({}, undefined, false, { action: "cancel" })?.selectedOptionId).toBe(
+      "cancel"
+    );
+
+    // 3. hydrate 后 resumeIfActive 仍携带 ?afterSeq=0，且新 run_started 清空旧正文
+    let resumeUrl = "";
+    const resumeClient = new AgentClient({
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/active-run")) {
+          return Response.json({ conversationUid: "c1", activeRunId: "r_new" });
+        }
+        if (url.includes("/runs/r_new/stream")) {
+          resumeUrl = url;
+          return new Response(
+            formatSseFrame("run_started", { seq: 1, runId: "r_new", conversationUid: "c1", mode: "default" }) +
+              formatSseFrame("content_delta", { seq: 2, delta: "全新回答" }) +
+              formatSseFrame("done", { seq: 3, finishReason: "stop", usage: {} }),
+            { status: 200, headers: { "Content-Type": "text/event-stream" } }
+          );
+        }
+        return Response.json({});
+      }
+    });
+    const ctrlResume = new TurnController();
+    ctrlResume.hydrate({
+      runId: "r_old",
+      conversationUid: "c1",
+      mode: "default",
+      status: "completed",
+      content: "旧历史回答",
+      steps: []
+    } as TurnSnapshot);
+    await ctrlResume.resumeIfActive(resumeClient, "c1");
+    expect(resumeUrl).toContain("afterSeq=0");
+    expect(ctrlResume.getState().content).toBe("全新回答");
+
+    // 4. TaskBoardController.refresh 在途竞态不倒退覆盖更鲜活 SSE 进度，且 bindConversation 停旧轮询
+    let releaseList!: (list: unknown[]) => void;
+    const staleListPromise = new Promise<unknown[]>((resolve) => {
+      releaseList = resolve;
+    });
+    const raceClient = new AgentClient({
+      fetchImpl: async () => new Response(JSON.stringify(await staleListPromise), { status: 200 })
+    });
+    const board = new TaskBoardController();
+    const stopPoll = board.startAutoRefresh(raceClient, { conversationUid: "cA", intervalMs: 500 });
+    const refreshP = board.refresh(raceClient, "cA");
+    board.applyFrame(
+      makeFrame("async_task_created", { seq: 1, taskUid: "t_race", taskType: "pdf", title: "导出", status: "queued" }),
+      "cA"
+    );
+    board.applyFrame(
+      makeFrame("async_task_updated", {
+        seq: 2,
+        taskUid: "t_race",
+        status: "running",
+        stage: "render",
+        progressPct: 80
+      }),
+      "cA"
+    );
+    releaseList([
+      {
+        taskUid: "t_race",
+        taskType: "pdf",
+        title: "导出",
+        status: "running",
+        stage: "init",
+        progressPct: 20,
+        conversationUid: "cA"
+      }
+    ]);
+    await refreshP;
+    expect(board.getState().tasks[0]?.progressPct).toBe(80);
+    board.bindConversation("cB");
+    stopPoll();
+
+    // 5. ConversationSessionController 同步 bindConversation 与 cancelActiveRun 收敛态
+    const board2 = new TaskBoardController();
+    board2.bindConversation("conv_old");
+    const sess2 = new ConversationSessionController({
+      client: new AgentClient({
+        maxRetries: 0,
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url === "/conversations") {
+            return Response.json({
+              conversationUid: "conv_new",
+              userId: "u1",
+              mode: "default",
+              title: "新",
+              messageCount: 0,
+              createdAt: "2026-12-14T00:00:00Z",
+              updatedAt: "2026-12-14T00:00:00Z"
+            });
+          }
+          if (url === "/runs/run_hold/cancel") {
+            return Response.json({ cancelled: true });
+          }
+          return Response.json({});
+        }
+      }),
+      taskBoard: board2,
+      batchFrames: false
+    });
+    await sess2.createConversation();
+    board2.applyFrame(
+      makeFrame("async_task_created", { seq: 1, taskUid: "t_new", taskType: "pdf", title: "新任务", status: "queued" }),
+      "conv_new"
+    );
+    expect(board2.getState().tasks.map((t) => t.taskUid)).toEqual(["t_new"]);
+
+    sess2.turnController.applyFrame(
+      makeFrame("run_started", { seq: 1, runId: "run_hold", conversationUid: "conv_new", mode: "default" })
+    );
+    sess2.turnController.applyFrame(
+      makeFrame("step_start", { seq: 2, stepId: "s_run", toolName: "t", title: "运行中" })
+    );
+    // 手动模拟处于活跃运行中直接取消
+    (sess2 as unknown as { patchState: (p: unknown) => void }).patchState({ activeRunId: "run_hold", streaming: true });
+    const didCancel = await sess2.cancelActiveRun();
+    expect(didCancel).toBe(true);
+    expect(sess2.turnController.getState().status).toBe("cancelled");
+    expect(sess2.turnController.getState().steps[0]?.status).toBe("warn");
+    sess2.dispose();
+
+    // 6. AgentClient 重连耗尽抛出 retryable=false 的 STREAM_RECONNECT_EXHAUSTED
+    const brokenClient = new AgentClient({
+      maxRetries: 1,
+      initialBackoffMs: 1,
+      fetchImpl: async () =>
+        new Response(formatSseFrame("content_delta", { seq: 1, delta: "cut" }), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" }
+        })
+    });
+    await expect(brokenClient.streamRun("r_cut")).rejects.toMatchObject({
+      code: "STREAM_RECONNECT_EXHAUSTED",
+      retryable: false
+    });
   });
 });

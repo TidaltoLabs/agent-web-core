@@ -757,16 +757,16 @@ export class AgentClient {
         }
         attempt += 1;
         if (attempt > this.maxRetries) {
-          throw err instanceof AgentClientError
-            ? err
-            : new AgentClientError(
-                "STREAM_RECONNECT_EXHAUSTED",
-                `断点续流重连超过上限(${this.maxRetries}): ${String(err)}`,
-                {
-                  retryable: false,
-                  cause: err
-                }
-              );
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new AgentClientError(
+            "STREAM_RECONNECT_EXHAUSTED",
+            `断点续流重连超过上限(${this.maxRetries}): ${reason}`,
+            {
+              retryable: false,
+              status: err instanceof AgentClientError ? err.status : undefined,
+              cause: err
+            }
+          );
         }
         const reason = err instanceof Error ? err.message : String(err);
         options.onReconnect?.({ attempt, afterSeq: state.cursor, reason });

@@ -1,5 +1,13 @@
 import type { AgentClient, HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
-import type { HitlAction, SseEventFrame, TurnSnapshot } from "@tidaltolabs/agent-protocol";
+import {
+  TERMINAL_TURN_PHASES,
+  stripDanglingArtifactPlaceholders,
+  stripDanglingChartPlaceholders,
+  type HitlAction,
+  type SseEventFrame,
+  type TurnPhase,
+  type TurnSnapshot
+} from "@tidaltolabs/agent-protocol";
 import {
   createInitialTurnState,
   hydrateTurnState,
@@ -118,6 +126,46 @@ export class TurnController {
   }
 
   /**
+   * 主动将当前在途轮次收敛为 cancelled 终态并闭合尚未结束的步骤卡片（用于客户端 abort 断流场景）。
+   */
+  markCancelled(reasonDetail?: string): void {
+    const s = this.state;
+    if (s.status === "completed" || s.status === "refused" || s.status === "cancelled" || s.status === "error") {
+      return;
+    }
+    const nextPhase: TurnPhase =
+      s.phase !== null && TERMINAL_TURN_PHASES.has(s.phase) ? s.phase : "cancelled";
+    const finalizedSteps = s.steps.map((st) => ({
+      ...st,
+      status: st.status === "running" ? ("warn" as const) : st.status,
+      subagentSteps: st.subagentSteps.map((sub) =>
+        sub.status === "running" ? { ...sub, status: "warn" as const } : sub
+      )
+    }));
+    const validArtifactKeys: string[] = [];
+    for (const [aid, rec] of Object.entries(s.customArtifactsById)) {
+      validArtifactKeys.push(aid, `${rec.artifactType}:${aid}`);
+    }
+    const cleaned = stripDanglingArtifactPlaceholders(
+      stripDanglingChartPlaceholders(s.content, Object.keys(s.chartsById)),
+      validArtifactKeys
+    );
+    this.setState({
+      ...s,
+      status: "cancelled",
+      phase: nextPhase,
+      finishReason: "cancelled",
+      finishReasonDetail: reasonDetail ?? s.finishReasonDetail,
+      steps: finalizedSteps,
+      cleanContent: cleaned,
+      thinking:
+        s.thinking.text.length > 0 && !s.thinking.autoCollapsed
+          ? { ...s.thinking, collapsed: true, autoCollapsed: true }
+          : s.thinking
+    });
+  }
+
+  /**
    * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入构造标准确认回执（显式输出 HitlAction）。
    */
   buildHitlResolution(
@@ -157,9 +205,16 @@ export class TurnController {
     if (!pending) {
       return null;
     }
-    const primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
     const resolvedAction: HitlAction =
       options?.action ?? (approved === false ? "cancel" : "confirm");
+    let primaryOptionId: string;
+    if (resolvedAction === "cancel") {
+      primaryOptionId = selectedOptionIds?.[0] ?? "cancel";
+    } else if (Array.isArray(selectedOptionIds) && selectedOptionIds.length === 0) {
+      primaryOptionId = options?.customInput?.trim() ? "custom" : "";
+    } else {
+      primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
+    }
     const resolvedApproved =
       resolvedAction === "cancel" ? false : (approved ?? true);
     return {
@@ -202,8 +257,8 @@ export class TurnController {
     conversationUid: string,
     options: Omit<StreamRunOptions, "conversationUid" | "onFrame"> = {}
   ): Promise<string | null> {
-    const isColdEmpty = this.state.lastSeq === 0 && this.state.runId === null;
-    const afterSeq = options.afterSeq ?? (isColdEmpty ? 0 : undefined);
+    const needsColdReplay = this.state.status !== "streaming" && this.state.lastSeq === 0;
+    const afterSeq = options.afterSeq ?? (needsColdReplay ? 0 : undefined);
     return client.resumeConversation(conversationUid, {
       ...options,
       ...(afterSeq !== undefined ? { afterSeq } : {}),

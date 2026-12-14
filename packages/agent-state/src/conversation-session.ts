@@ -221,7 +221,16 @@ export class ConversationSessionController {
   }
 
   private handleIncomingFrame = (frame: SseEventFrame): void => {
-    this.taskBoard?.applyFrame(frame, this.state.currentConversationUid ?? undefined);
+    let convCid = this.state.currentConversationUid;
+    if (frame.event === "run_started") {
+      const rs = frame.payload as { conversationUid?: string };
+      if (rs.conversationUid && rs.conversationUid !== convCid) {
+        convCid = rs.conversationUid;
+        this.patchState({ currentConversationUid: convCid });
+        this.taskBoard?.bindConversation(convCid);
+      }
+    }
+    this.taskBoard?.applyFrame(frame, convCid ?? undefined);
     this.externalOnFrame?.(frame);
     if (this.batchFrames) {
       if (!this.batcher) {
@@ -275,6 +284,7 @@ export class ConversationSessionController {
       return created;
     }
     this.turnController.reset();
+    this.taskBoard?.bindConversation(created.conversationUid);
     this.patchState({
       conversations: [created, ...this.state.conversations.filter((c) => c.conversationUid !== created.conversationUid)],
       currentConversationUid: created.conversationUid,
@@ -295,6 +305,7 @@ export class ConversationSessionController {
     const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     this.turnController.reset();
+    this.taskBoard?.bindConversation(conversationUid);
     this.patchState({
       currentConversationUid: conversationUid,
       loadingMessages: true,
@@ -392,7 +403,11 @@ export class ConversationSessionController {
 
     this.runInFlight = true;
     this.turnController.reset();
+    if (targetCid) {
+      this.taskBoard?.bindConversation(targetCid);
+    }
     this.patchState({
+      ...(targetCid ? { currentConversationUid: targetCid } : {}),
       turns: [...this.state.turns, optimisticUserTurn],
       streaming: true,
       activeRunId: null,
@@ -437,6 +452,7 @@ export class ConversationSessionController {
           return started.conversationUid;
         }
         resolvedCid = started.conversationUid;
+        this.taskBoard?.bindConversation(resolvedCid);
         this.patchState({
           currentConversationUid: resolvedCid,
           activeRunId: started.runId
@@ -463,6 +479,7 @@ export class ConversationSessionController {
           ...this.state.conversations.filter((c) => c.conversationUid !== resolvedCid)
         ];
         this.runInFlight = false;
+        this.taskBoard?.bindConversation(resolvedCid);
         this.patchState({
           conversations: mergedConvs,
           currentConversationUid: resolvedCid,
@@ -528,6 +545,7 @@ export class ConversationSessionController {
       (this.runInFlight || this.state.streaming ? this.turnController.getState().runId : null);
     this.runInFlight = false;
     this.cancelStreamHandle();
+    this.turnController.markCancelled("用户取消运行");
     this.patchState({ streaming: false, activeRunId: null });
     if (!runId) {
       return false;

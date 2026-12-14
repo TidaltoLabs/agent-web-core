@@ -70,6 +70,18 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
     onFlush(batch);
   };
 
+  const scheduleFlush = () => {
+    let fired = false;
+    const handle = schedule(() => {
+      fired = true;
+      cancelScheduled = null;
+      flush();
+    });
+    if (!fired) {
+      cancelScheduled = handle;
+    }
+  };
+
   const push = (frame: T) => {
     if (!isBatchable(frame)) {
       flush();
@@ -79,18 +91,12 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
     if (leadingImmediate && cancelScheduled === null && pending.length === 0) {
       // 冷启动首 Token 零延迟立即同步渲染，同时开启帧冷却计时器以合并同一帧内的后续 delta
       onFlush([frame]);
-      cancelScheduled = schedule(() => {
-        cancelScheduled = null;
-        flush();
-      });
+      scheduleFlush();
       return;
     }
     pending.push(frame);
     if (cancelScheduled === null) {
-      cancelScheduled = schedule(() => {
-        cancelScheduled = null;
-        flush();
-      });
+      scheduleFlush();
     }
   };
 

@@ -237,7 +237,11 @@ export class TaskBoardController {
    * 显式绑定或切换当前任务看板所属的会话标识，屏蔽来自其他会话的迟到/串台实时任务帧。
    */
   bindConversation(conversationUid: string | null): void {
-    this.boundConversationUid = conversationUid ?? null;
+    const nextCid = conversationUid ?? null;
+    if (this.autoRefreshCtx && (this.autoRefreshCtx.conversationUid ?? null) !== nextCid) {
+      this.stopAutoRefresh();
+    }
+    this.boundConversationUid = nextCid;
   }
 
   /**
@@ -267,7 +271,14 @@ export class TaskBoardController {
         for (const item of list) {
           serverUids.add(item.taskUid);
           const prev = prevSnapshot.get(item.taskUid);
-          const merged = mergeTaskRecord(prev, item);
+          const touchedBeforeCheck = this.liveTouched.get(item.taskUid);
+          const merged =
+            prev &&
+            touchedBeforeCheck !== undefined &&
+            touchedBeforeCheck > refreshStartSeq &&
+            !TERMINAL_TASK_STATUSES.has(item.status)
+              ? mergeTaskRecord(item, prev)
+              : mergeTaskRecord(prev, item);
           this.tasksMap.set(item.taskUid, merged);
           if (TERMINAL_TASK_STATUSES.has(merged.status)) {
             this.liveOverrides.delete(item.taskUid);
