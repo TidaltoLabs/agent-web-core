@@ -131,7 +131,7 @@ describe("M16 (1.0.0-beta.7) hitl-form 与 groupSubagentAuditSteps 验证", () =
     expect(reviseRes.customInput).toBe("只看研发部门");
 
     // TurnController.buildFormHitlResolution 复用安全构造与 extraProtectedKeys
-    const ctrl = new TurnController({ runId: "r1", mode: "default" });
+    const ctrl = new TurnController();
     ctrl.applyFrame({ event: "hitl_request", seq: 1, payload: req });
     const ctrlRes = ctrl.buildFormHitlResolution(
       { title: "提交", draftId: "d", spaceCode: "sp_1" },
