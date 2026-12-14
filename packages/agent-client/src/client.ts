@@ -2,6 +2,7 @@ import type {
   AsyncTaskRecord,
   CanonicalMessage,
   HitlAction,
+  HitlResolution,
   RunStartedPayload,
   SseEventFrame,
   ToolAuditRecord,
@@ -13,16 +14,7 @@ import { readSseStream } from "./sse-reader.js";
 
 type JsonRecord = Record<string, unknown>;
 
-export interface HitlResolution {
-  requestId: string;
-  selectedOptionId?: string;
-  approved?: boolean;
-  /** 多轮 HITL 显式动作：确认执行 / 按反馈修订 / 取消操作 */
-  action?: HitlAction;
-  /** 用户自定义自由文本输入（兜底防选项卡死） */
-  customInput?: string | null;
-  payload?: JsonRecord;
-}
+export type { HitlAction, HitlResolution };
 
 export interface StartTurnRequest {
   message: string;

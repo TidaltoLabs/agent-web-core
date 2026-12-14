@@ -16,7 +16,6 @@ import {
   type ContentResetPayload,
   type ContextCompactedPayload,
   type CustomArtifactPayload,
-  type CustomArtifactRecord,
   type DonePayload,
   type ErrorPayload,
   type EvidenceMetaPayload,
@@ -46,7 +45,7 @@ export type TurnPhaseStatus =
   | "refused"
   | "error";
 
-export type TurnPhaseCategory =
+type TurnPhaseCategory =
   | "preparing"
   | "thinking"
   | "executing"
@@ -54,7 +53,7 @@ export type TurnPhaseCategory =
   | "paused"
   | "terminal";
 
-const PRE_TOOL_PHASES = new Set<TurnPhase>(["ingress", "route", "reconcile", "call_llm"]);
+export type { TurnPhaseCategory };
 
 /**
  * 将 12 态 LT 阶段归类为 6 组面向终端展示的语义分类（准备/思考/执行/汇总/等待确认/终态）。
@@ -172,8 +171,6 @@ export interface EvidenceTableView {
   exportTicket?: string | null;
   scopeCode?: string | null;
   scopeName?: string | null;
-  spaceCode?: string | null;
-  spaceName?: string | null;
   maskedColumns?: string[];
 }
 
@@ -359,14 +356,14 @@ function normalizeTransitions(raw: unknown): TransitionRecord[] {
       continue;
     }
     const rec = item as Record<string, unknown>;
-    const fromPhase = (rec.fromPhase ?? rec.from_phase) as unknown;
-    const toPhase = (rec.toPhase ?? rec.to_phase) as unknown;
+    const fromPhase = rec.fromPhase;
+    const toPhase = rec.toPhase;
     if (!isTurnPhase(fromPhase) || !isTurnPhase(toPhase)) {
       continue;
     }
     const rawStep = rec.step;
     const step = typeof rawStep === "number" && Number.isFinite(rawStep) ? rawStep : 0;
-    const rawTs = rec.timestampMs ?? rec.timestamp_ms;
+    const rawTs = rec.timestampMs;
     const timestampMs = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : null;
     const meta = rec.metadata && typeof rec.metadata === "object" && !Array.isArray(rec.metadata)
       ? { ...(rec.metadata as Record<string, unknown>) }
@@ -381,13 +378,6 @@ function normalizeTransitions(raw: unknown): TransitionRecord[] {
     });
   }
   return out;
-}
-
-function advancePhaseToActTools(phase: TurnPhase | null): TurnPhase {
-  if (phase === null || PRE_TOOL_PHASES.has(phase)) {
-    return "act_tools";
-  }
-  return phase;
 }
 
 function shouldRescanPlaceholders(content: string, delta: string): boolean {
@@ -575,7 +565,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
             );
       return {
         ...nextBase,
-        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -609,7 +598,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -653,7 +641,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -717,7 +704,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
           ];
       return {
         ...nextBase,
-        phase: advancePhaseToActTools(nextBase.phase),
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         steps
       };
@@ -756,8 +742,8 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
 
     case "evidence_table": {
       const p = frame.payload as EvidenceTablePayload;
-      const resolvedScopeCode = p.scopeCode ?? p.spaceCode ?? null;
-      const resolvedScopeName = p.scopeName ?? p.spaceName ?? null;
+      const resolvedScopeCode = p.scopeCode ?? null;
+      const resolvedScopeName = p.scopeName ?? null;
       const view: EvidenceTableView = {
         tableId: p.tableId,
         title: p.title,
@@ -768,8 +754,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         exportTicket: p.exportTicket ?? null,
         scopeCode: resolvedScopeCode,
         scopeName: resolvedScopeName,
-        spaceCode: resolvedScopeCode,
-        spaceName: resolvedScopeName,
         maskedColumns: p.maskedColumns ?? []
       };
       const existsIdx = state.evidenceTables.findIndex((t) => t.tableId === p.tableId);
@@ -867,11 +851,6 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       } else if (p.finishReason === "refused") {
         nextStatus = "refused";
       }
-      const rawTelemPhase = p.telemetry && typeof p.telemetry.phase === "string" ? p.telemetry.phase : null;
-      const telemPhase =
-        rawTelemPhase && isTurnPhase(rawTelemPhase) && TERMINAL_TURN_PHASES.has(rawTelemPhase)
-          ? rawTelemPhase
-          : undefined;
       const fallbackPhase: TurnPhase =
         p.finishReason === "cancelled"
           ? "cancelled"
@@ -881,18 +860,13 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       const resolvedDonePhase: TurnPhase =
         state.phase !== null && TERMINAL_TURN_PHASES.has(state.phase)
           ? state.phase
-          : (telemPhase ?? fallbackPhase);
-      // 仅当实时轨为空时才从 telemetry.transitions 补齐并归一化 snake_case，防止覆写实时轨
-      const nextTransitions =
-        state.transitions.length > 0
-          ? state.transitions
-          : normalizeTransitions(p.telemetry?.transitions);
+          : fallbackPhase;
       const finalizedSteps = finalizeRunningSteps(state.steps, "warn");
       return {
         ...nextBase,
         status: nextStatus,
         phase: resolvedDonePhase,
-        transitions: nextTransitions,
+        transitions: state.transitions,
         steps: finalizedSteps,
         finishReason: p.finishReason,
         finishReasonDetail: p.reasonDetail ?? state.finishReasonDetail,
@@ -959,24 +933,18 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
     customArtifacts.push(item);
   }
 
-  const evidenceTables: EvidenceTableView[] = (snapshot.evidenceTables ?? []).map((tbl) => {
-    const sc = (tbl.scopeCode ?? tbl.spaceCode ?? null) as string | null;
-    const sn = (tbl.scopeName ?? tbl.spaceName ?? null) as string | null;
-    return {
-      tableId: String(tbl.tableId ?? ""),
-      title: String(tbl.title ?? ""),
-      columns: Array.isArray(tbl.columns) ? tbl.columns.map(String) : [],
-      rows: Array.isArray(tbl.rows) ? (tbl.rows as Array<Record<string, unknown> | unknown[]>) : [],
-      totalRows: Number(tbl.totalRows ?? 0),
-      truncated: Boolean(tbl.truncated ?? false),
-      exportTicket: (tbl.exportTicket as string | null | undefined) ?? null,
-      scopeCode: sc,
-      scopeName: sn,
-      spaceCode: sc,
-      spaceName: sn,
-      maskedColumns: Array.isArray(tbl.maskedColumns) ? tbl.maskedColumns.map(String) : []
-    };
-  });
+  const evidenceTables: EvidenceTableView[] = (snapshot.evidenceTables ?? []).map((tbl) => ({
+    tableId: String(tbl.tableId ?? ""),
+    title: String(tbl.title ?? ""),
+    columns: Array.isArray(tbl.columns) ? tbl.columns.map(String) : [],
+    rows: Array.isArray(tbl.rows) ? (tbl.rows as Array<Record<string, unknown> | unknown[]>) : [],
+    totalRows: Number(tbl.totalRows ?? 0),
+    truncated: Boolean(tbl.truncated ?? false),
+    exportTicket: (tbl.exportTicket as string | null | undefined) ?? null,
+    scopeCode: (tbl.scopeCode as string | null | undefined) ?? null,
+    scopeName: (tbl.scopeName as string | null | undefined) ?? null,
+    maskedColumns: Array.isArray(tbl.maskedColumns) ? tbl.maskedColumns.map(String) : []
+  }));
 
   const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => {
     const subs = (s.subagentSteps ?? []).map((sub) => ({
@@ -996,10 +964,10 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       stepId: s.stepId,
       toolName: s.toolName,
       title: s.title,
-      toolCallId: (s as { toolCallId?: string | null }).toolCallId ?? null,
-      parentStepId: (s as { parentStepId?: string | null }).parentStepId ?? null,
-      subagentId: (s as { subagentId?: string | null }).subagentId ?? null,
-      subagentTitle: (s as { subagentTitle?: string | null }).subagentTitle ?? null,
+      toolCallId: s.toolCallId ?? null,
+      parentStepId: s.parentStepId ?? null,
+      subagentId: s.subagentId ?? null,
+      subagentTitle: s.subagentTitle ?? null,
       stage: s.stage ?? null,
       stepIndex: s.stepIndex ?? null,
       phase: s.phase ?? null,
@@ -1040,14 +1008,8 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
   const cleanContent = snapshot.cleanContent ?? rawContent;
   const errObj = snapshot.error as Record<string, unknown> | null | undefined;
   const ctxCmp = snapshot.contextCompacted as Record<string, unknown> | null | undefined;
-  const rawTelemPhase =
-    snapshot.telemetry && typeof snapshot.telemetry.phase === "string" ? snapshot.telemetry.phase : null;
   const resolvedPhase =
-    snapshot.phase && isTurnPhase(snapshot.phase)
-      ? snapshot.phase
-      : rawTelemPhase && isTurnPhase(rawTelemPhase)
-        ? rawTelemPhase
-        : null;
+    snapshot.phase && isTurnPhase(snapshot.phase) ? snapshot.phase : null;
 
   return {
     runId: snapshot.runId || null,
@@ -1124,12 +1086,7 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
     content: view.content,
     cleanContent: view.cleanContent,
     steps: view.steps.map((s) => {
-      const stepRec: SnapshotStepRecord & {
-        toolCallId?: string | null;
-        parentStepId?: string | null;
-        subagentId?: string | null;
-        subagentTitle?: string | null;
-      } = {
+      const stepRec: SnapshotStepRecord = {
         stepId: s.stepId,
         toolName: s.toolName,
         title: s.title,
@@ -1191,10 +1148,8 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
       totalRows: t.totalRows,
       truncated: t.truncated,
       exportTicket: t.exportTicket ?? null,
-      scopeCode: t.scopeCode ?? t.spaceCode ?? null,
-      scopeName: t.scopeName ?? t.spaceName ?? null,
-      spaceCode: t.spaceCode ?? t.scopeCode ?? null,
-      spaceName: t.spaceName ?? t.scopeName ?? null,
+      scopeCode: t.scopeCode ?? null,
+      scopeName: t.scopeName ?? null,
       maskedColumns: [...(t.maskedColumns ?? [])]
     })),
     citations: [...view.citations],
@@ -1240,10 +1195,7 @@ export interface DeliverableDedupeResult {
  */
 export function dedupeTurnDeliverables(
   turns: ReadonlyArray<
-    Pick<Partial<TurnViewState>, "chartsById" | "customArtifactsById" | "customArtifacts" | "evidenceTables"> & {
-      charts?: ReadonlyArray<ChartArtifactView>;
-      snapshot?: Pick<TurnSnapshot, "customArtifacts" | "charts" | "evidenceTables"> | null;
-    }
+    Pick<Partial<TurnViewState>, "chartsById" | "customArtifacts" | "evidenceTables">
   >
 ): DeliverableDedupeResult {
   const chartsMap = new Map<string, ChartArtifactView>();
@@ -1255,16 +1207,6 @@ export function dedupeTurnDeliverables(
         chartsMap.set(chart.chartId, chart);
       }
     }
-    if (turn.charts) {
-      for (const chart of turn.charts) {
-        chartsMap.set(chart.chartId, chart);
-      }
-    }
-    if (turn.customArtifactsById) {
-      for (const art of Object.values(turn.customArtifactsById)) {
-        customMap.set(art.artifactId, art);
-      }
-    }
     if (turn.customArtifacts) {
       for (const art of turn.customArtifacts) {
         customMap.set(art.artifactId, art);
@@ -1272,35 +1214,6 @@ export function dedupeTurnDeliverables(
     }
     if (turn.evidenceTables) {
       for (const tbl of turn.evidenceTables) {
-        tablesMap.set(tbl.tableId, tbl);
-      }
-    }
-    if (turn.snapshot) {
-      const hydrated = hydrateTurnState({
-        runId: "",
-        conversationUid: "",
-        mode: "default",
-        status: "completed",
-        thinkingText: "",
-        thinkingElapsedMs: 0,
-        content: "",
-        cleanContent: "",
-        steps: [],
-        charts: turn.snapshot.charts ?? [],
-        customArtifacts: (turn.snapshot.customArtifacts ?? []) as CustomArtifactRecord[],
-        evidenceTables: turn.snapshot.evidenceTables ?? [],
-        citations: [],
-        evidenceMeta: {},
-        tasks: [],
-        usage: {}
-      });
-      for (const chart of Object.values(hydrated.chartsById)) {
-        chartsMap.set(chart.chartId, chart);
-      }
-      for (const art of hydrated.customArtifacts) {
-        customMap.set(art.artifactId, art);
-      }
-      for (const tbl of hydrated.evidenceTables) {
         tablesMap.set(tbl.tableId, tbl);
       }
     }

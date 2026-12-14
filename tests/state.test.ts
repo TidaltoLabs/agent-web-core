@@ -325,17 +325,20 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(ctrl.buildHitlResolution("approve")).toEqual({
       requestId: "hitl_job_1",
       selectedOptionId: "approve",
-      approved: true
+      approved: true,
+      action: "confirm"
     });
-    expect(ctrl.buildHitlResolution("reject")).toEqual({
+    expect(ctrl.buildHitlResolution("reject", false)).toEqual({
       requestId: "hitl_job_1",
       selectedOptionId: "reject",
-      approved: false
+      approved: false,
+      action: "cancel"
     });
     expect(ctrl.buildHitlResolution("custom_ok", false, { reason: "manual" })).toEqual({
       requestId: "hitl_job_1",
       selectedOptionId: "custom_ok",
       approved: false,
+      action: "cancel",
       payload: { reason: "manual" }
     });
 
@@ -565,7 +568,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(st.finishReason).toBe("circuit_breaker");
     expect(st.finishReasonDetail).toBe("连续两次 SQL 超限");
     expect(st.evidenceTables[0]?.scopeCode).toBe("org.hr");
-    expect(st.evidenceTables[0]?.spaceName).toBe("人力域");
+    expect(st.evidenceTables[0]?.scopeName).toBe("人力域");
 
     let st2 = createInitialTurnState();
     st2 = reduceTurnFrame(
@@ -728,8 +731,16 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       st,
       makeFrame("step_start", { seq: 2, stepId: "s1", toolName: "query", title: "查询" })
     );
-    expect(st.phase).toBe("act_tools");
+    expect(st.phase).toBe("ingress");
 
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", { seq: 3, fromPhase: "ingress", toPhase: "reconcile", reason: "step_1", step: 1, timestampMs: 10 })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", { seq: 4, fromPhase: "reconcile", toPhase: "done", reason: "stop", step: 1, timestampMs: 20 })
+    );
     const sampleTransitions = [
       { fromPhase: "ingress" as const, toPhase: "reconcile" as const, reason: "step_1", step: 1, timestampMs: 10 },
       { fromPhase: "reconcile" as const, toPhase: "done" as const, reason: "stop", step: 1, timestampMs: 20 }
@@ -737,10 +748,9 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     st = reduceTurnFrame(
       st,
       makeFrame("done", {
-        seq: 3,
+        seq: 5,
         finishReason: "stop",
-        usage: {},
-        telemetry: { phase: "done", transitions: sampleTransitions }
+        usage: {}
       })
     );
     expect(st.phase).toBe("done");

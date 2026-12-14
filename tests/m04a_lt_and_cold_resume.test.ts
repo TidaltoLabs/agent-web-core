@@ -133,12 +133,12 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
           taskUid: "t1",
           taskType: "report",
           title: "月报",
-          status: "pending" as never,
+          status: "QUEUED" as never,
           progressPct: 10
         }
       ],
       usage: {},
-      telemetry: { phase: "done" }
+      phase: "done"
     };
     const view = hydrateTurnState(snap);
     expect(view.cleanContent).toBe("");
@@ -148,7 +148,7 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     expect(() =>
       hydrateTurnState({
         ...snap,
-        tasks: [{ taskUid: "t2", taskType: "report", title: "坏状态", status: "completed" as never, progressPct: 0 }]
+        tasks: [{ taskUid: "t2", taskType: "report", title: "坏状态", status: "pending" as never, progressPct: 0 }]
       })
     ).toThrow();
   });

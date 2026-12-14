@@ -161,7 +161,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect((parsed.payload as { delta: string }).delta).toBe("  保留前导空格");
   });
 
-  it("reduceTurnFrame 双端对齐：终态收敛 running 步骤、不覆写实时轨、归一化 snake_case、保留父子/HITL 字段与脱水往返", () => {
+  it("reduceTurnFrame 双端对齐：终态收敛 running 步骤、不越权猜 phase、严格 camelCase、保留父子/HITL 字段与脱水往返", () => {
     let state = createInitialTurnState();
     state = { ...state, extra: { hostTag: "custom-slot" } };
     state = reduceTurnFrame(
@@ -174,7 +174,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     );
     expect(getTurnPhaseCategory(state.phase)).toBe("preparing");
 
-    // route 阶段遇 step_start 兜底推进至 act_tools，并保留 toolCallId/parentStepId/subagentId
+    // step_start 不再越权猜阶段，严格保持当前 route 阶段并保留 toolCallId/parentStepId/subagentId
     state = reduceTurnFrame(
       state,
       makeFrame("step_start", {
@@ -188,10 +188,17 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
         subagentTitle: "子代理"
       })
     );
-    expect(state.phase).toBe("act_tools");
-    expect(getTurnPhaseCategory(state.phase)).toBe("executing");
+    expect(state.phase).toBe("route");
     expect(state.steps[0]?.toolCallId).toBe("tc_1");
     expect(state.steps[0]?.parentStepId).toBe("p_0");
+
+    // 仅由第 19 类 phase_changed 推进至 act_tools
+    state = reduceTurnFrame(
+      state,
+      makeFrame("phase_changed", { seq: 3.5, fromPhase: "route", toPhase: "act_tools", step: 1 })
+    );
+    expect(state.phase).toBe("act_tools");
+    expect(getTurnPhaseCategory(state.phase)).toBe("executing");
 
     // 先结束一次再同名 step_start 重入，旧终态字段必须清零
     state = reduceTurnFrame(
@@ -238,7 +245,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect(state.pendingHitl?.customInputLabel).toBe("其他补充意见");
     expect(state.phase).toBe("act_tools");
 
-    // done 帧：强制终态 phase（忽略非终态 telemetry.phase="finalize"），保留实时 transitions，收敛残余 running 步骤为 warn
+    // done 帧：强制终态 phase，保留实时 transitions，收敛残余 running 步骤为 warn
     state = reduceTurnFrame(
       state,
       makeFrame("done", {
@@ -247,14 +254,15 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
         usage: {},
         telemetry: {
           phase: "finalize",
-          transitions: [{ from_phase: "ingress", to_phase: "done", step: 1, timestamp_ms: 100 }]
+          transitions: [{ fromPhase: "ingress", toPhase: "done", step: 1, timestampMs: 100 }]
         }
       })
     );
     expect(state.phase).toBe("done");
     expect(getTurnPhaseCategory(state.phase)).toBe("terminal");
-    expect(state.transitions).toHaveLength(1);
+    expect(state.transitions).toHaveLength(2);
     expect(state.transitions[0]?.toPhase).toBe("route");
+    expect(state.transitions[1]?.toPhase).toBe("act_tools");
     expect(state.steps[0]?.status).toBe("warn");
     expect(state.steps[0]?.subagentSteps[0]?.status).toBe("warn");
     expect(state.extra?.hostTag).toBe("custom-slot");
@@ -266,7 +274,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     );
     expect(afterLate.phase).toBe("done");
 
-    // 实时轨为空时，done.telemetry.transitions 的 snake_case 自动补齐归一化
+    // 实时轨为空时，done.telemetry.transitions 不再越权补齐；仅 hydrateTurnState 保留标准 camelCase transitions
     let emptyTr = createInitialTurnState();
     emptyTr = reduceTurnFrame(
       emptyTr,
@@ -279,7 +287,12 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
         }
       })
     );
-    expect(emptyTr.transitions[0]).toEqual({
+    expect(emptyTr.transitions).toEqual([]);
+    const camelHydrated = hydrateTurnState({
+      ...dehydrateTurnState(emptyTr),
+      transitions: [{ fromPhase: "ingress", toPhase: "done", reason: "fast", step: 0, timestampMs: 123 }]
+    });
+    expect(camelHydrated.transitions[0]).toEqual({
       fromPhase: "ingress",
       toPhase: "done",
       reason: "fast",
@@ -378,6 +391,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     const ctrl = new TurnController();
     ctrl.loadState(rehydrated);
     const revRes = ctrl.buildHitlResolution("", undefined, undefined, {
+      action: "revise",
       customInput: "我要改时间范围"
     });
     expect(revRes).toEqual({

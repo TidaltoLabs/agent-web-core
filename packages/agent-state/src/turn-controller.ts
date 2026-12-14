@@ -118,7 +118,7 @@ export class TurnController {
   }
 
   /**
-   * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入快速组装标准确认回执。
+   * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入构造标准确认回执（显式输出 HitlAction）。
    */
   buildHitlResolution(
     selectedOptionId: string,
@@ -130,28 +130,22 @@ export class TurnController {
     if (!pending) {
       return null;
     }
-    const resolvedAction: HitlAction | undefined =
-      options?.action ??
-      (options?.customInput && options.customInput.trim() && !selectedOptionId ? "revise" : undefined);
-    const inferredApproved =
-      resolvedAction === "cancel"
-        ? false
-        : (approved ??
-          (resolvedAction !== undefined
-            ? true
-            : !/^(reject|cancel|deny|abort)$/i.test(selectedOptionId)));
+    const resolvedAction: HitlAction =
+      options?.action ?? (approved === false ? "cancel" : "confirm");
+    const resolvedApproved =
+      resolvedAction === "cancel" ? false : (approved ?? true);
     return {
       requestId: pending.requestId,
       selectedOptionId,
-      approved: inferredApproved,
-      ...(resolvedAction !== undefined ? { action: resolvedAction } : {}),
+      approved: resolvedApproved,
+      action: resolvedAction,
       ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
       ...(payload !== undefined ? { payload } : {})
     };
   }
 
   /**
-   * 根据当前挂起的结构化动态表单或增强多选 HITL 请求构造标准回执（支持 `action` 与自定义自由文本 `customInput`）。
+   * 根据当前挂起的结构化动态表单或增强多选 HITL 请求构造标准回执（显式输出 HitlAction 与自定义自由文本）。
    */
   buildFormHitlResolution(
     values: Record<string, unknown>,
@@ -164,14 +158,15 @@ export class TurnController {
       return null;
     }
     const primaryOptionId = selectedOptionIds?.[0] ?? pending.options[0]?.id ?? "submit";
-    const resolvedAction = options?.action;
-    const inferredApproved =
+    const resolvedAction: HitlAction =
+      options?.action ?? (approved === false ? "cancel" : "confirm");
+    const resolvedApproved =
       resolvedAction === "cancel" ? false : (approved ?? true);
     return {
       requestId: pending.requestId,
       selectedOptionId: primaryOptionId,
-      approved: inferredApproved,
-      ...(resolvedAction !== undefined ? { action: resolvedAction } : {}),
+      approved: resolvedApproved,
+      action: resolvedAction,
       ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
       payload: {
         values: { ...values },

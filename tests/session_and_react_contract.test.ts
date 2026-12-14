@@ -179,8 +179,8 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
           columns: ["A"],
           rows: [[1]],
           totalRows: 1,
-          spaceCode: "org.a",
-          spaceName: "空间A"
+          scopeCode: "org.a",
+          scopeName: "空间A"
         }
       ],
       citations: [{ label: "源" }],
@@ -209,6 +209,7 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
       requestId: "req_form",
       selectedOptionId: "opt1",
       approved: true,
+      action: "confirm",
       payload: {
         values: { title: "我的方案" },
         selectedOptionIds: ["opt1"]
@@ -218,6 +219,7 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
       requestId: "req_form",
       selectedOptionId: "opt1",
       approved: true,
+      action: "confirm",
       payload: {
         values: { title: "仅表单" }
       }
@@ -225,8 +227,8 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
 
     const deduped = dedupeTurnDeliverables([
       hydrated,
-      { snapshot },
-      { charts: [{ chartId: "ch2", chartType: "pie", title: "饼图", option: {} }] }
+      hydrateTurnState(snapshot),
+      { chartsById: { ch2: { chartId: "ch2", chartType: "pie", title: "饼图", option: {} } }, customArtifacts: [], evidenceTables: [] }
     ]);
     expect(deduped.charts).toHaveLength(2);
     expect(deduped.customArtifacts).toHaveLength(1);

@@ -13,6 +13,7 @@ export {
 } from "./frame-batcher.js";
 export {
   TaskBoardController,
+  type TaskBoardControllerOptions,
   type TaskBoardFilter,
   type TaskBoardListener,
   type TaskBoardState,
@@ -41,4 +42,4 @@ export {
   type TurnPhaseStatus,
   type TurnViewState
 } from "./turn-reducer.js";
-export type { TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";
+export type { HitlAction, HitlResolution, TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";

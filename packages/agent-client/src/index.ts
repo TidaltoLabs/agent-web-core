@@ -8,6 +8,7 @@ export {
   type ConversationDetailResponse,
   type ConversationSummary,
   type CreateConversationRequest,
+  type HitlAction,
   type HitlResolution,
   type StartTurnRequest,
   type StartTurnResponse,

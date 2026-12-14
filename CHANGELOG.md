@@ -2,6 +2,17 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.6] - Unreleased
+
+### Removed (Breaking - RC API 预冻结与旧兼容清理)
+- **强类型契约唯一化**：
+  - `@tidaltolabs/agent-client` 删除本地重复 `HitlResolution` 接口定义，直接从 `@tidaltolabs/agent-protocol` 导入并重导出；
+  - `EvidenceTableView`、`evidence_table`、`hydrateTurnState` 与 `dehydrateTurnState` 彻底移除 `spaceCode`/`spaceName` 旧兼容字段与双写（仅保留 `scopeCode`/`scopeName`）；
+  - `normalizeTransitions` 移除 `from_phase`/`to_phase`/`timestamp_ms` 等 `snake_case` 兼容；
+  - 移除 `reduceTurnFrame` 内 `advancePhaseToActTools` 越权阶段猜测与 `done`/`hydrateTurnState` 对 `telemetry.phase`/`telemetry.transitions` 的兜底读取，统一严格由第 19 类 `phase_changed` 维护 `phase` 与 `transitions`；
+  - 移除 `SnapshotStepRecord` 冗余扩展类型断言及 `dedupeTurnDeliverables` 对 `{ charts, snapshot, customArtifactsById }` 的旧形状兼容；
+  - `TurnController.buildHitlResolution()` / `buildFormHitlResolution()` 移除正则猜测逻辑，显式输出标准 `HitlAction`；`agent-state` 补齐导出 `TaskBoardControllerOptions`、`HitlAction` 与 `HitlResolution`。
+
 ## [1.0.0-beta.4] - 2026-12-13
 
 ### Added & Changed
