@@ -285,4 +285,117 @@ describe("M16 (1.0.0-beta.7) hitl-form 与 groupSubagentAuditSteps 验证", () =
     ]);
     expect(runningSyn[0]?.ok).toBeNull();
   });
+
+  it("M21 深度=1 子代理步骤 4 字段流式归约、水合/脱水与 pack 兜底应保持完整同构", async () => {
+    const { createInitialTurnState, dehydrateTurnState, reduceTurnFrame } = await import(
+      "../packages/agent-state/src/index.js"
+    );
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(st, {
+      event: "step_start",
+      seq: 1,
+      payload: { seq: 1, stepId: "root_1", toolName: "delegate_subtask", title: "专项子任务" }
+    });
+    // start 帧带 stepIndex/phase/category
+    st = reduceTurnFrame(st, {
+      event: "subagent_step",
+      seq: 2,
+      payload: {
+        seq: 2,
+        parentStepId: "root_1",
+        subagentId: "sub_1",
+        subagentTitle: "深度分析",
+        stepId: "sub_1_s1_1",
+        status: "running",
+        title: "SQL 查询",
+        stepIndex: 1,
+        phase: "execute_query",
+        category: "data_query",
+        toolName: "ws_run_sql",
+        argsSummary: { limit: 100 }
+      }
+    });
+    // end 帧不重复传 category/phase，仅传 resultSummary，须增量保留先序字段
+    st = reduceTurnFrame(st, {
+      event: "subagent_step",
+      seq: 3,
+      payload: {
+        seq: 3,
+        parentStepId: "root_1",
+        subagentId: "sub_1",
+        subagentTitle: "深度分析",
+        stepId: "sub_1_s1_1",
+        status: "ok",
+        title: "SQL 查询",
+        latencyMs: 25,
+        ok: true,
+        resultSummary: { rowCount: 42 }
+      }
+    });
+    // 孤立子代理步骤（无父步骤先序）也应保留 4 字段
+    st = reduceTurnFrame(st, {
+      event: "subagent_step",
+      seq: 4,
+      payload: {
+        seq: 4,
+        parentStepId: "orphan_root",
+        subagentId: "sub_2",
+        subagentTitle: "独立分析",
+        stepId: "sub_2_s1_1",
+        status: "ok",
+        title: "校验",
+        stepIndex: 0,
+        phase: "verify",
+        category: "guard",
+        resultSummary: { valid: true }
+      }
+    });
+
+    const sub = st.steps[0]?.subagentSteps[0];
+    expect(sub?.stepIndex).toBe(1);
+    expect(sub?.phase).toBe("execute_query");
+    expect(sub?.category).toBe("data_query");
+    expect(sub?.resultSummary).toEqual({ rowCount: 42 });
+
+    const orphanSub = st.steps[1]?.subagentSteps[0];
+    expect(orphanSub?.stepIndex).toBe(0);
+    expect(orphanSub?.phase).toBe("verify");
+    expect(orphanSub?.category).toBe("guard");
+    expect(orphanSub?.resultSummary).toEqual({ valid: true });
+
+    const snap = dehydrateTurnState(st);
+    const rehydrated = hydrateTurnState(snap);
+    expect(rehydrated.steps[0]?.subagentSteps[0]?.category).toBe("data_query");
+    expect(rehydrated.steps[0]?.subagentSteps[0]?.resultSummary).toEqual({ rowCount: 42 });
+    expect(rehydrated.steps[1]?.subagentSteps[0]?.stepIndex).toBe(0);
+
+    // AuditStepInput.pack 兜底至 category
+    const grouped = groupSubagentAuditSteps([
+      {
+        stepId: "r_main",
+        toolName: "delegate_subtask",
+        title: "主委派",
+        status: "ok",
+        pack: "analysis",
+        stepIndex: 1
+      },
+      {
+        stepId: "s_child",
+        subagentId: "sub_1",
+        parentStepId: "r_main",
+        toolName: "ws_run_sql",
+        title: "子查",
+        status: "ok",
+        pack: "data_query",
+        phase: "execute_query",
+        stepIndex: 2,
+        resultSummary: { ok: 1 }
+      }
+    ]);
+    expect(grouped[0]?.category).toBe("analysis");
+    expect(grouped[0]?.subagentSteps?.[0]?.category).toBe("data_query");
+    expect(grouped[0]?.subagentSteps?.[0]?.phase).toBe("execute_query");
+    expect(grouped[0]?.subagentSteps?.[0]?.stepIndex).toBe(2);
+    expect(grouped[0]?.subagentSteps?.[0]?.resultSummary).toEqual({ ok: 1 });
+  });
 });

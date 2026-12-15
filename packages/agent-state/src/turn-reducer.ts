@@ -88,12 +88,16 @@ export interface SubagentStepView {
   subagentTitle: string;
   title: string;
   status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
+  stepIndex?: number | null;
+  phase?: string | null;
+  category?: string | null;
   summary?: string | null;
   toolName?: string | null;
   latencyMs?: number | null;
   ok?: boolean | null;
   errorCode?: string | null;
   argsSummary?: Record<string, unknown> | null;
+  resultSummary?: Record<string, unknown> | null;
 }
 
 export interface StepRetryView {
@@ -669,12 +673,16 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
               subagentTitle: p.subagentTitle,
               title: p.title,
               status: p.status,
+              stepIndex: p.stepIndex != null ? p.stepIndex : (prevSub?.stepIndex ?? null),
+              phase: p.phase != null ? p.phase : (prevSub?.phase ?? null),
+              category: p.category != null ? p.category : (prevSub?.category ?? null),
               summary: p.summary != null ? p.summary : (prevSub?.summary ?? null),
               toolName: p.toolName != null ? p.toolName : (prevSub?.toolName ?? null),
               latencyMs: p.latencyMs != null ? p.latencyMs : (prevSub?.latencyMs ?? null),
               ok: p.ok != null ? p.ok : (prevSub?.ok ?? null),
               errorCode: p.errorCode != null ? p.errorCode : (prevSub?.errorCode ?? null),
-              argsSummary: p.argsSummary != null ? p.argsSummary : (prevSub?.argsSummary ?? null)
+              argsSummary: p.argsSummary != null ? { ...p.argsSummary } : (prevSub?.argsSummary ? { ...prevSub.argsSummary } : null),
+              resultSummary: p.resultSummary != null ? { ...p.resultSummary } : (prevSub?.resultSummary ? { ...prevSub.resultSummary } : null)
             };
             const nextSubs =
               subIdx === -1
@@ -701,12 +709,16 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
                   subagentTitle: p.subagentTitle,
                   title: p.title,
                   status: p.status,
+                  stepIndex: p.stepIndex ?? null,
+                  phase: p.phase ?? null,
+                  category: p.category ?? null,
                   summary: p.summary ?? null,
                   toolName: p.toolName ?? null,
                   latencyMs: p.latencyMs ?? null,
                   ok: p.ok ?? null,
                   errorCode: p.errorCode ?? null,
-                  argsSummary: p.argsSummary ?? null
+                  argsSummary: p.argsSummary ? { ...p.argsSummary } : null,
+                  resultSummary: p.resultSummary ? { ...p.resultSummary } : null
                 }
               ]
             }
@@ -962,12 +974,16 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
       subagentTitle: sub.subagentTitle,
       title: sub.title,
       status: sub.status,
+      stepIndex: sub.stepIndex ?? null,
+      phase: sub.phase ?? null,
+      category: sub.category ?? null,
       summary: sub.summary ?? null,
       toolName: sub.toolName ?? null,
       latencyMs: sub.latencyMs ?? null,
       ok: sub.ok ?? null,
       errorCode: sub.errorCode ?? null,
-      argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null
+      argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null,
+      resultSummary: sub.resultSummary ? { ...sub.resultSummary } : null
     }));
     return {
       stepId: s.stepId,
@@ -1124,12 +1140,16 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
           subagentTitle: sub.subagentTitle,
           title: sub.title,
           status: sub.status,
+          stepIndex: sub.stepIndex ?? null,
+          phase: sub.phase ?? null,
+          category: sub.category ?? null,
           summary: sub.summary ?? null,
           toolName: sub.toolName ?? null,
           latencyMs: sub.latencyMs ?? null,
           ok: sub.ok ?? null,
           errorCode: sub.errorCode ?? null,
-          argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null
+          argsSummary: sub.argsSummary ? { ...sub.argsSummary } : null,
+          resultSummary: sub.resultSummary ? { ...sub.resultSummary } : null
         }))
       };
       return stepRec;

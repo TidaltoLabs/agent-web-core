@@ -2,6 +2,12 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.8] - 2026-12-15
+
+### 新增与同构对齐
+- **Depth=0/1 子代理步骤四字段全链路透传（`agent-state`）**：`SubagentStepView`、`reduceTurnFrame`、`hydrateTurnState`、`dehydrateTurnState` 与 `toSubagentStepRecord` 同步支持 `stepIndex`、`phase`、`category`、`resultSummary`，`step_start`/`step_end` 同 ID 多帧增量合并不互覆；
+- **`AuditStepInput.pack` 兜底映射（`audit-steps.ts`）**：允许直接传入对齐 `ToolAuditRecord` 的 `pack` 字段，在 `category` 缺省时自动回退至 `pack`；`@tidaltolabs/agent-client` 同步全仓锁步至 `1.0.0-beta.8`。
+
 ## [1.0.0-beta.7] - 2026-12-14
 
 ### 新增与修复

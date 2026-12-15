@@ -15,6 +15,7 @@ export interface AuditStepInput {
   stepIndex?: number | null;
   phase?: string | null;
   category?: string | null;
+  pack?: string | null;
   argsSummary?: Record<string, unknown> | null;
   resultSummary?: Record<string, unknown> | null;
   masked?: boolean;
@@ -41,12 +42,16 @@ function toSubagentStepRecord(item: AuditStepInput): SnapshotSubagentStepRecord 
     subagentTitle: item.subagentTitle || item.title || "子代理调用",
     title: item.title,
     status: item.status,
+    stepIndex: item.stepIndex ?? null,
+    phase: item.phase ?? null,
+    category: item.category ?? item.pack ?? null,
     summary: item.summary ?? null,
     toolName: item.toolName || null,
     latencyMs: item.latencyMs ?? null,
     ok: item.ok ?? null,
     errorCode: item.errorCode ?? null,
-    argsSummary: item.argsSummary ? { ...item.argsSummary } : null
+    argsSummary: item.argsSummary ? { ...item.argsSummary } : null,
+    resultSummary: item.resultSummary ? { ...item.resultSummary } : null
   };
 }
 
@@ -63,7 +68,7 @@ function toSnapshotStepRecord(
     stage: item.stage ?? null,
     stepIndex: item.stepIndex ?? null,
     phase: item.phase ?? null,
-    category: item.category ?? null,
+    category: item.category ?? item.pack ?? null,
     toolCallId: item.toolCallId ?? null,
     parentStepId: item.parentStepId ?? null,
     subagentId: item.subagentId ?? null,
