@@ -2,6 +2,11 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-beta.10] - 2026-12-17
+
+### 版本同步
+- 将 `@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 统一升版至 `1.0.0-beta.10`，并同步对齐 `@tidaltolabs/agent-protocol@1.0.0-beta.10` 依赖基线。
+
 ## [1.0.0-beta.9] - 2026-12-17
 
 ### 版本同步
