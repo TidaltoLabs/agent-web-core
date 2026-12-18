@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: 1.0.0-beta.12
-        version: 1.0.0-beta.12
+        specifier: 1.0.0-rc.1
+        version: 1.0.0-rc.1
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
@@ -195,10 +195,6 @@ packages:
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
-
-  '@tidaltolabs/agent-protocol@1.0.0-beta.12':
-    resolution: {integrity: sha512-u4w3tT7y7/kVBVwZTz/pybGLeA0HN9ouesjbh20pAqVdbC13d8FpwIRVN9/NBZDHJve49RWr8P6Tk9p0fz1JlA==}
-    engines: {node: '>=22'}
 
   '@tidaltolabs/agent-protocol@1.0.0-rc.1':
     resolution: {integrity: sha512-tlO+gaBmD8QWUHtX548+YRrkWIaUWohPXJbPM8zE3zT/RSnTG/nAVPAePGqHbwn4Wql3Lwv5+XWH/WH2qMgvrw==}
@@ -651,8 +647,6 @@ snapshots:
   '@rolldown/pluginutils@1.1.2': {}
 
   '@standard-schema/spec@1.1.0': {}
-
-  '@tidaltolabs/agent-protocol@1.0.0-beta.12': {}
 
   '@tidaltolabs/agent-protocol@1.0.0-rc.1': {}
 
