@@ -2,6 +2,11 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-rc.1] - 2026-12-18
+
+- 为 `@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 补齐 `"sideEffects": false` 声明，并将 `@tidaltolabs/agent-state` 内部 `@tidaltolabs/agent-client` 依赖统一为 `workspace:*` 精确锁步；
+- 同步对齐 `@tidaltolabs/agent-protocol@1.0.0-rc.1` 并全生态锁步升版至 `1.0.0-rc.1`（发布至 npm `rc` dist-tag）。
+
 ## [1.0.0-beta.12] - 2026-12-18
 
 ### 版本同步
