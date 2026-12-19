@@ -2,6 +2,10 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0] - 2026-12-19
+
+- **正式版 GA 发布**：`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 基于 `v1.0.0-rc.3` 正式升版至 `1.0.0`（npm `latest: 1.0.0`），内部依赖统一对齐 `^1.0.0` 与 `"sideEffects": false`。
+
 ## [1.0.0-rc.3] - 2026-12-19
 
 - `@tidaltolabs/agent-client`：`streamTurnDirect` 改用纯对象大小写不敏感合并请求头，不再经 `new Headers()` 强制小写。
