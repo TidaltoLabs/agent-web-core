@@ -452,8 +452,8 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
     expect((await client.listToolAudits({ runId: "r_dir" }))[0]?.toolName).toBe("query");
   });
 
-  it("streamTurnDirect 支持 StartTurnRequest 扩展字段与单次 headers/credentials 覆写", async () => {
-    const calls: Array<{ headers: Headers; credentials?: RequestCredentials; body: string }> = [];
+  it("streamTurnDirect 支持 StartTurnRequest 扩展字段与单次 headers/credentials 覆写并保留原始大小写", async () => {
+    const calls: Array<{ rawHeaders: HeadersInit | undefined; headers: Headers; credentials?: RequestCredentials; body: string }> = [];
     const client = new AgentClient({
       baseUrl: "https://api.example.com",
       getHeaders: () => ({
@@ -462,6 +462,7 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
       }),
       fetchImpl: async (_input, init) => {
         calls.push({
+          rawHeaders: init?.headers,
           headers: new Headers(init?.headers),
           credentials: init?.credentials,
           body: String(init?.body ?? "")
@@ -486,11 +487,38 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
     );
     expect(lastSeq).toBe(1);
     expect(calls).toHaveLength(1);
+    expect((calls[0]!.rawHeaders as Record<string, string>)["X-Custom-Tenant"]).toBe("t-123");
     expect(calls[0]!.headers.get("X-Custom-Tenant")).toBe("t-123");
     // 大小写不敏感覆盖：严禁出现 "Bearer old-token, Bearer new-token" 撞键拼接
     expect(calls[0]!.headers.get("Authorization")).toBe("Bearer new-token");
     expect(calls[0]!.headers.get("Content-Type")).toBe("application/json");
     expect(calls[0]!.credentials).toBe("include");
     expect(JSON.parse(calls[0]!.body).customExtField).toBe("ext-ok");
+
+    // 覆盖 Headers 实例与二维数组 [string, string][] 大小写不敏感合并分支
+    await client.streamTurnDirect(
+      { message: "hdr" },
+      { headers: new Headers({ Authorization: "Bearer hdr-token", "content-type": "text/plain" }) }
+    );
+    expect(calls[1]!.headers.get("Authorization")).toBe("Bearer hdr-token");
+    expect(calls[1]!.headers.get("Content-Type")).toBe("text/plain");
+    // 原默认 Content-Type 被 Headers 覆盖后仅保留单一键名（无撞键）
+    const hdrKeys = Object.keys(calls[1]!.rawHeaders as Record<string, string>);
+    expect(hdrKeys.filter((k) => k.toLowerCase() === "content-type")).toHaveLength(1);
+
+    await client.streamTurnDirect(
+      { message: "tup" },
+      {
+        headers: [
+          ["X-Trace-Id", "t1"],
+          ["x-trace-id", "t2"],
+          ["Authorization", "Bearer tup-token"]
+        ]
+      }
+    );
+    const tupRaw = calls[2]!.rawHeaders as Record<string, string>;
+    expect(tupRaw["x-trace-id"]).toBe("t2");
+    expect(tupRaw["X-Trace-Id"]).toBeUndefined();
+    expect(tupRaw.Authorization).toBe("Bearer tup-token");
   });
 });

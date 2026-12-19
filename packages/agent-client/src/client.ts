@@ -14,6 +14,41 @@ import { readSseStream } from "./sse-reader.js";
 
 type JsonRecord = Record<string, unknown>;
 
+/**
+ * 按小写键名进行 O(n) 大小写不敏感合并，并保留最后一次写入的原始键名大小写。
+ * 注意：对于二维数组中的同名多值键采用后写覆盖语义（非 Fetch 的逗号拼接）。
+ */
+function mergeHeadersCaseInsensitive(...sources: Array<HeadersInit | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const lowerToKey = new Map<string, string>();
+  const put = (key: string, value: string): void => {
+    const lower = key.toLowerCase();
+    const prevKey = lowerToKey.get(lower);
+    if (prevKey !== undefined && prevKey !== key) {
+      delete out[prevKey];
+    }
+    lowerToKey.set(lower, key);
+    out[key] = value;
+  };
+  for (const src of sources) {
+    if (!src) {
+      continue;
+    }
+    if (src instanceof Headers) {
+      src.forEach((value, key) => put(key, value));
+    } else if (Array.isArray(src)) {
+      for (const [key, value] of src) {
+        put(key, value);
+      }
+    } else {
+      for (const [key, value] of Object.entries(src)) {
+        put(key, value);
+      }
+    }
+  }
+  return out;
+}
+
 export type { HitlAction, HitlResolution };
 
 export interface StartTurnBaseRequest {
@@ -309,27 +344,7 @@ export class AgentClient {
 
   private async resolveHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
     const dynamicHeaders = this.getHeaders ? await this.getHeaders() : {};
-    // 按小写键名大小写不敏感覆盖并保留最终传入键名大小写，兼顾撞键去重与兼容读取 headers.Authorization
-    const out: Record<string, string> = {};
-    const lowerToKey = new Map<string, string>();
-    const put = (k: string, v: string): void => {
-      const lower = k.toLowerCase();
-      const prevKey = lowerToKey.get(lower);
-      if (prevKey !== undefined && prevKey !== k) {
-        delete out[prevKey];
-      }
-      lowerToKey.set(lower, k);
-      out[k] = v;
-    };
-    for (const [k, v] of Object.entries(dynamicHeaders)) {
-      put(k, v);
-    }
-    if (extra) {
-      for (const [k, v] of Object.entries(extra)) {
-        put(k, v);
-      }
-    }
-    return out;
+    return mergeHeadersCaseInsensitive(dynamicHeaders, extra);
   }
 
   /**
@@ -456,12 +471,11 @@ export class AgentClient {
       credentials,
       ...streamOpts
     } = options;
-    const mergedHeaders = new Headers({ "Content-Type": "application/json" });
-    if (extraHeaders) {
-      new Headers(extraHeaders).forEach((value, key) => {
-        mergedHeaders.set(key, value);
-      });
-    }
+    // 复用 O(n) 大小写不敏感纯对象合并，避免经由 new Headers() 强制将默认键名转为小写
+    const mergedHeaders = mergeHeadersCaseInsensitive(
+      { "Content-Type": "application/json" },
+      extraHeaders
+    );
     return this.streamDirect(
       pathname,
       {

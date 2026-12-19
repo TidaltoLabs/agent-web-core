@@ -154,6 +154,32 @@ export interface ChartArtifactView {
   title: string;
   option: Record<string, unknown>;
   diagramCode?: string | null;
+  caption?: string | null;
+  theme?: string | null;
+  height?: number | null;
+  aspectRatio?: string | null;
+  yamlFence?: string | null;
+  metadata?: Record<string, unknown>;
+}
+
+function normalizeChartArtifactView(raw: Record<string, unknown>): ChartArtifactView {
+  const view: ChartArtifactView = {
+    chartId: String(raw.chartId ?? ""),
+    chartType: String(raw.chartType ?? "bar"),
+    title: String(raw.title ?? ""),
+    option: (raw.option as Record<string, unknown>) ?? {},
+    diagramCode: (raw.diagramCode as string | null | undefined) ?? null
+  };
+  if (raw.caption !== undefined) view.caption = raw.caption as string | null;
+  if (raw.theme !== undefined) view.theme = raw.theme as string | null;
+  if (raw.height !== undefined) view.height = raw.height as number | null;
+  if (raw.aspectRatio !== undefined) view.aspectRatio = raw.aspectRatio as string | null;
+  if (raw.yamlFence !== undefined) view.yamlFence = raw.yamlFence as string | null;
+  // metadata 仅做一层浅拷贝，且对称拒绝 null 与数组，避免将数组畸变为 { "0": ... }
+  if (raw.metadata !== undefined && raw.metadata !== null && typeof raw.metadata === "object" && !Array.isArray(raw.metadata)) {
+    view.metadata = { ...(raw.metadata as Record<string, unknown>) };
+  }
+  return view;
 }
 
 export interface CustomArtifactView {
@@ -755,13 +781,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         chartsById: {
           ...state.chartsById,
-          [p.chartId]: {
-            chartId: p.chartId,
-            chartType: p.chartType,
-            title: p.title,
-            option: p.option ?? {},
-            diagramCode: p.diagramCode ?? null
-          }
+          [p.chartId]: normalizeChartArtifactView(p as unknown as Record<string, unknown>)
         }
       };
     }
@@ -949,13 +969,7 @@ export function hydrateTurnState(snapshot: TurnSnapshot): TurnViewState {
   for (const ch of snapshot.charts ?? []) {
     const cid = String(ch.chartId ?? "");
     if (!cid) continue;
-    chartsById[cid] = {
-      chartId: cid,
-      chartType: String(ch.chartType ?? "bar"),
-      title: String(ch.title ?? ""),
-      option: (ch.option as Record<string, unknown>) ?? {},
-      diagramCode: (ch.diagramCode as string | null | undefined) ?? null
-    };
+    chartsById[cid] = normalizeChartArtifactView(ch as Record<string, unknown>);
   }
 
   const customArtifactsById: Record<string, CustomArtifactView> = {};
@@ -1178,7 +1192,15 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
       chartType: c.chartType,
       title: c.title,
       option: c.option,
-      ...(c.diagramCode !== undefined ? { diagramCode: c.diagramCode } : {})
+      ...(c.diagramCode !== undefined ? { diagramCode: c.diagramCode } : {}),
+      ...(c.caption !== undefined ? { caption: c.caption } : {}),
+      ...(c.theme !== undefined ? { theme: c.theme } : {}),
+      ...(c.height !== undefined ? { height: c.height } : {}),
+      ...(c.aspectRatio !== undefined ? { aspectRatio: c.aspectRatio } : {}),
+      ...(c.yamlFence !== undefined ? { yamlFence: c.yamlFence } : {}),
+      ...(c.metadata !== undefined && c.metadata !== null && typeof c.metadata === "object" && !Array.isArray(c.metadata)
+        ? { metadata: { ...c.metadata } }
+        : {})
     })),
     customArtifacts: view.customArtifacts.map((a) => ({
       artifactId: a.artifactId,

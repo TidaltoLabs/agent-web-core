@@ -2,6 +2,12 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-rc.3] - 2026-12-19
+
+- `@tidaltolabs/agent-client`：`streamTurnDirect` 改用纯对象大小写不敏感合并请求头，不再经 `new Headers()` 强制小写。
+- `@tidaltolabs/agent-state`：`ChartArtifactView` 扩展可选元字段（`caption`/`theme`/`height`/`aspectRatio`/`yamlFence`/`metadata`）并在归约与水合/脱水全链路对称透传。
+- 统一内部依赖写法为 `^1.0.0-rc.3`；全 8 仓锁步对齐 `v1.0.0-rc.3`。
+
 ## [1.0.0-rc.2] - 2026-12-19
 
 - `@tidaltolabs/agent-state`：`turn-reducer` 在同 `runId` 续流收到 `run_started` 时保留已有 `phase`/`transitions` 并透传 `runStartedExtra`（终态忽略迟到 `run_started`、非终态清零旧 `error`）；`chart` 帧可将 `idle` 推进至 `streaming`；导出 `ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus>` 且 `setLiveOverride`/`clearLiveOverride` 联动自动轮询启停。

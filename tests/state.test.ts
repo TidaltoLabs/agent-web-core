@@ -7,6 +7,7 @@ import {
   createFrameBatcher,
   createInitialTurnState,
   dedupeTurnDeliverables,
+  dehydrateTurnState,
   getVisibleSteps,
   hydrateTurnState,
   reduceTurnFrame
@@ -893,5 +894,58 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("ChartArtifactView 扩展元字段在流式归约与脱水/水合全链路对称透传", () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(
+      st,
+      makeFrame("chart", {
+        seq: 1,
+        chartId: "ch_meta",
+        chartType: "bar",
+        title: "月度营收",
+        option: { series: [] },
+        caption: "单位：万元",
+        theme: "corporate-blue",
+        height: 360,
+        aspectRatio: "16:9",
+        yamlFence: "type: bar",
+        metadata: { source: "bi" }
+      } as never)
+    );
+    const view = st.chartsById.ch_meta!;
+    expect(view.caption).toBe("单位：万元");
+    expect(view.theme).toBe("corporate-blue");
+    expect(view.height).toBe(360);
+    expect(view.aspectRatio).toBe("16:9");
+    expect(view.yamlFence).toBe("type: bar");
+    expect(view.metadata).toEqual({ source: "bi" });
+
+    const snap = dehydrateTurnState(st);
+    const rehydrated = hydrateTurnState(snap);
+    expect(rehydrated.chartsById.ch_meta).toEqual(view);
+
+    // 验证 metadata 为数组或 null 时对称过滤（不畸变为 { "0": ... } 或 {}）
+    const stInvalidMeta = reduceTurnFrame(
+      createInitialTurnState(),
+      makeFrame("chart", {
+        seq: 1,
+        chartId: "ch_arr",
+        chartType: "bar",
+        title: "畸变",
+        option: {},
+        metadata: ["bad", "arr"]
+      } as never)
+    );
+    expect(stInvalidMeta.chartsById.ch_arr?.metadata).toBeUndefined();
+    const forcedNull = {
+      ...stInvalidMeta,
+      chartsById: {
+        ch_arr: { ...stInvalidMeta.chartsById.ch_arr!, metadata: null as never }
+      }
+    };
+    const snapNull = dehydrateTurnState(forcedNull);
+    expect((snapNull.charts[0] as Record<string, unknown>).metadata).toBeUndefined();
   });
 });
