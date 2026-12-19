@@ -16,12 +16,17 @@ type JsonRecord = Record<string, unknown>;
 
 export type { HitlAction, HitlResolution };
 
-export interface StartTurnRequest {
+export interface StartTurnBaseRequest {
   message: string;
   mode?: string;
   conversationUid?: string;
   hitlResolution?: HitlResolution;
   metadata?: JsonRecord;
+}
+
+export interface StartTurnRequest extends StartTurnBaseRequest {
+  /** 允许宿主按业务协议透传额外请求字段 */
+  [key: string]: unknown;
 }
 
 export interface StartTurnResponse {
@@ -304,10 +309,27 @@ export class AgentClient {
 
   private async resolveHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
     const dynamicHeaders = this.getHeaders ? await this.getHeaders() : {};
-    return {
-      ...dynamicHeaders,
-      ...extra
+    // 按小写键名大小写不敏感覆盖并保留最终传入键名大小写，兼顾撞键去重与兼容读取 headers.Authorization
+    const out: Record<string, string> = {};
+    const lowerToKey = new Map<string, string>();
+    const put = (k: string, v: string): void => {
+      const lower = k.toLowerCase();
+      const prevKey = lowerToKey.get(lower);
+      if (prevKey !== undefined && prevKey !== k) {
+        delete out[prevKey];
+      }
+      lowerToKey.set(lower, k);
+      out[k] = v;
     };
+    for (const [k, v] of Object.entries(dynamicHeaders)) {
+      put(k, v);
+    }
+    if (extra) {
+      for (const [k, v] of Object.entries(extra)) {
+        put(k, v);
+      }
+    }
+    return out;
   }
 
   /**
@@ -422,14 +444,30 @@ export class AgentClient {
    */
   async streamTurnDirect(
     req: StartTurnRequest,
-    options: StreamRunOptions & { pathname?: string } = {}
+    options: StreamRunOptions & {
+      pathname?: string;
+      headers?: HeadersInit;
+      credentials?: RequestCredentials;
+    } = {}
   ): Promise<number> {
-    const { pathname = this.endpoints.streamTurnDirect, ...streamOpts } = options;
+    const {
+      pathname = this.endpoints.streamTurnDirect,
+      headers: extraHeaders,
+      credentials,
+      ...streamOpts
+    } = options;
+    const mergedHeaders = new Headers({ "Content-Type": "application/json" });
+    if (extraHeaders) {
+      new Headers(extraHeaders).forEach((value, key) => {
+        mergedHeaders.set(key, value);
+      });
+    }
     return this.streamDirect(
       pathname,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: mergedHeaders,
+        ...(credentials !== undefined ? { credentials } : {}),
         body: JSON.stringify(req)
       },
       {
@@ -445,7 +483,7 @@ export class AgentClient {
   async submitHitl(
     conversationUid: string,
     resolution: HitlResolution,
-    extra?: Omit<Partial<StartTurnRequest>, "conversationUid" | "hitlResolution">
+    extra?: Omit<Partial<StartTurnBaseRequest>, "conversationUid" | "hitlResolution"> & Record<string, unknown>
   ): Promise<StartTurnResponse> {
     const selectedText =
       resolution.selectedOptionIds && resolution.selectedOptionIds.length > 0
@@ -460,7 +498,7 @@ export class AgentClient {
     return this.startTurn({
       ...extra,
       conversationUid,
-      message: extra?.message ?? fallbackMessage,
+      message: typeof extra?.message === "string" ? extra.message : fallbackMessage,
       hitlResolution: resolution
     });
   }

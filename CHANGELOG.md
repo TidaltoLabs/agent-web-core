@@ -2,6 +2,11 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.0.0-rc.2] - 2026-12-19
+
+- `@tidaltolabs/agent-state`：`turn-reducer` 在同 `runId` 续流收到 `run_started` 时保留已有 `phase`/`transitions` 并透传 `runStartedExtra`（终态忽略迟到 `run_started`、非终态清零旧 `error`）；`chart` 帧可将 `idle` 推进至 `streaming`；导出 `ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus>` 且 `setLiveOverride`/`clearLiveOverride` 联动自动轮询启停。
+- `@tidaltolabs/agent-client`：拆出 `StartTurnBaseRequest` 并开放 `StartTurnRequest` 索引签名（保持 `submitHitl` 具名字段类型安全）；`streamTurnDirect` 支持单次 `headers`/`credentials` 覆写；`resolveHeaders` 改为大小写不敏感去重覆盖且保留最终传入键名大小写。
+
 ## [1.0.0-rc.1] - 2026-12-18
 
 - 为 `@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 补齐 `"sideEffects": false` 声明，并将 `@tidaltolabs/agent-state` 内部 `@tidaltolabs/agent-client` 依赖统一为 `workspace:*` 精确锁步；

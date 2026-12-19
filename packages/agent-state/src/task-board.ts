@@ -36,7 +36,8 @@ export interface TaskBoardControllerOptions {
   onTaskCompleted?: TaskCompletedCallback;
 }
 
-const ACTIVE_STATUSES = new Set(["queued", "running"]);
+/** 仍处于活跃推进态、需要保持轮询的任务状态集合。 */
+export const ACTIVE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>(["queued", "running"]);
 const TERMINAL_TASK_STATUSES = new Set<TaskStatus>(["succeeded", "failed", "cancelled", "interrupted", "expired"]);
 
 function matchesFilter(task: AsyncTaskRecord, filter: TaskBoardFilter): boolean {
@@ -73,7 +74,7 @@ function buildState(
   });
   let activeCount = 0;
   for (const t of tasks) {
-    if (ACTIVE_STATUSES.has(t.status)) {
+    if (ACTIVE_TASK_STATUSES.has(t.status)) {
       activeCount += 1;
     }
   }
@@ -204,6 +205,11 @@ export class TaskBoardController {
     const prev = this.liveOverrides.get(taskUid);
     this.liveOverrides.set(taskUid, { ...prev, ...patch });
     this.emit();
+    if (this.state.activeCount > 0) {
+      this.ensureAutoRefreshTimer();
+    } else {
+      this.clearRefreshTimer();
+    }
   }
 
   /**
@@ -216,6 +222,11 @@ export class TaskBoardController {
       this.liveOverrides.clear();
     }
     this.emit();
+    if (this.state.activeCount > 0) {
+      this.ensureAutoRefreshTimer();
+    } else {
+      this.clearRefreshTimer();
+    }
   }
 
   private emit(): void {
@@ -400,7 +411,7 @@ export class TaskBoardController {
       }
       this.notifyIfNewlySucceeded(prev, merged);
       this.emit();
-      if (ACTIVE_STATUSES.has(merged.status)) {
+      if (ACTIVE_TASK_STATUSES.has(merged.status)) {
         this.ensureAutoRefreshTimer();
       } else if (this.state.activeCount === 0) {
         this.clearRefreshTimer();

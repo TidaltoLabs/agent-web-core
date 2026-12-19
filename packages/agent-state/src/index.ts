@@ -12,6 +12,7 @@ export {
   type FrameBatcherOptions
 } from "./frame-batcher.js";
 export {
+  ACTIVE_TASK_STATUSES,
   TaskBoardController,
   type TaskBoardControllerOptions,
   type TaskBoardFilter,

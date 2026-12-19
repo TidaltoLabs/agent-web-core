@@ -779,4 +779,119 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(hydrated.phase).toBe("done");
     expect(hydrated.transitions).toEqual(sampleTransitions);
   });
+
+  it("同 runId 续流 run_started 保留 phase/transitions 且合并 runStartedExtra，chart 帧置 streaming", () => {
+    let st = createInitialTurnState();
+    st = reduceTurnFrame(
+      st,
+      makeFrame("run_started", {
+        seq: 1,
+        runId: "r_rc2",
+        conversationUid: "c_rc2",
+        mode: "bi",
+        tenantTag: "alpha"
+      } as never)
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", {
+        seq: 2,
+        fromPhase: "ingress",
+        toPhase: "act_tools",
+        reason: "tool",
+        step: 1,
+        timestampMs: 100
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("run_started", {
+        seq: 3,
+        runId: "r_rc2",
+        conversationUid: "c_rc2",
+        mode: "bi",
+        resumedFromSeq: 2,
+        region: "cn-east"
+      } as never)
+    );
+    expect(st.phase).toBe("act_tools");
+    expect(st.transitions).toHaveLength(1);
+    expect(st.runStartedExtra).toEqual({ tenantTag: "alpha", region: "cn-east" });
+
+    // 空态收到 chart 帧应切到 streaming
+    const idleChart = reduceTurnFrame(
+      createInitialTurnState(),
+      makeFrame("chart", {
+        seq: 1,
+        chartId: "ch1",
+        chartType: "bar",
+        title: "柱图",
+        option: {}
+      })
+    );
+    expect(idleChart.status).toBe("streaming");
+
+    // 已落定终态后收到迟到同 runId 的 run_started 应保持终态，不回退 streaming
+    const finished = reduceTurnFrame(
+      st,
+      makeFrame("done", { seq: 4, finishReason: "stop", usage: {} })
+    );
+    const lateStarted = reduceTurnFrame(
+      finished,
+      makeFrame("run_started", { seq: 5, runId: "r_rc2", conversationUid: "c_rc2", mode: "bi" })
+    );
+    expect(lateStarted.status).toBe("completed");
+    expect(lateStarted.phase).toBe("done");
+  });
+
+  it("ACTIVE_TASK_STATUSES 导出且 setLiveOverride/clearLiveOverride 联动轮询启停", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ACTIVE_TASK_STATUSES, TaskBoardController } = await import(
+        "../packages/agent-state/src/index.js"
+      );
+      expect(ACTIVE_TASK_STATUSES.has("queued")).toBe(true);
+      expect(ACTIVE_TASK_STATUSES.has("running")).toBe(true);
+      expect(ACTIVE_TASK_STATUSES.has("succeeded")).toBe(false);
+
+      let listCalls = 0;
+      const client = {
+        listTasks: async () => {
+          listCalls += 1;
+          return [
+            {
+              taskUid: "t_ov",
+              taskType: "pdf",
+              title: "覆盖测试",
+              status: "running",
+              progressPct: 30
+            }
+          ];
+        }
+      } as unknown as AgentClient;
+
+      const board = new TaskBoardController();
+      await board.refresh(client);
+      expect(listCalls).toBe(1);
+      board.startAutoRefresh(client, { intervalMs: 200 });
+      await vi.advanceTimersByTimeAsync(0);
+      const afterStart = listCalls;
+      expect(board.getState().activeCount).toBe(1);
+
+      // setLiveOverride 提前覆写为终态应立即停掉周期轮询
+      board.setLiveOverride("t_ov", { status: "succeeded", progressPct: 100 });
+      expect(board.getState().activeCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(listCalls).toBe(afterStart);
+
+      // clearLiveOverride 恢复 running 后应重新唤醒轮询
+      board.clearLiveOverride("t_ov");
+      expect(board.getState().activeCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(220);
+      expect(listCalls).toBe(afterStart + 1);
+      board.stopAutoRefresh();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

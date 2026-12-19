@@ -189,6 +189,8 @@ export interface TurnViewState {
   conversationUid: string | null;
   mode: string | null;
   resumedFromSeq: number | null;
+  /** `run_started` 帧携带的宿主扩展字段快照 */
+  runStartedExtra?: Record<string, unknown>;
   lastSeq: number;
   status: TurnPhaseStatus;
   phase: TurnPhase | null;
@@ -410,6 +412,11 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
         return state;
       }
       const isNewRun = state.runId !== null && state.runId !== p.runId;
+      const isSameRunResume = state.runId === p.runId;
+      // 同 runId 已落定终态后忽略迟到 run_started，防止 status 回退为 streaming 而 phase 仍停留在终态
+      if (isSameRunResume && state.phase !== null && TERMINAL_TURN_PHASES.has(state.phase)) {
+        return nextBase;
+      }
       const baseState: TurnViewState = isNewRun
         ? {
             ...createInitialTurnState(),
@@ -417,16 +424,27 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
             lastSeq: frame.seq
           }
         : nextBase;
+      const { seq: _seq, runId: _r, conversationUid: _c, mode: _m, resumedFromSeq: _rf, ...extraPayload } = p as Record<
+        string,
+        unknown
+      >;
+      const hasExtraPayload = Object.keys(extraPayload).length > 0;
       return {
         ...baseState,
         runId: p.runId,
         conversationUid: p.conversationUid,
         mode: p.mode,
-        resumedFromSeq: p.resumedFromSeq ?? null,
+        resumedFromSeq: p.resumedFromSeq ?? (isSameRunResume ? state.resumedFromSeq : null),
+        ...(hasExtraPayload
+          ? { runStartedExtra: { ...(isSameRunResume ? state.runStartedExtra : undefined), ...extraPayload } }
+          : isSameRunResume && state.runStartedExtra
+            ? { runStartedExtra: state.runStartedExtra }
+            : {}),
         status: "streaming",
-        phase: "ingress",
-        transitions: [],
-        contentResetReason: null,
+        // 同 runId 续流时保留已累积的阶段与跃迁历史，并清理旧错误标记
+        phase: isSameRunResume && state.phase !== null ? state.phase : "ingress",
+        transitions: isSameRunResume ? state.transitions : [],
+        contentResetReason: isSameRunResume ? state.contentResetReason : null,
         error: null
       };
     }
@@ -734,6 +752,7 @@ export function reduceTurnFrame(state: TurnViewState, frame: SseEventFrame): Tur
       const p = frame.payload as ChartArtifactPayload;
       return {
         ...nextBase,
+        status: nextBase.status === "idle" ? "streaming" : nextBase.status,
         chartsById: {
           ...state.chartsById,
           [p.chartId]: {

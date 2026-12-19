@@ -451,4 +451,46 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
     expect((await client.listTurnAudits({ mode: "data" }))[0]?.runId).toBe("r_dir");
     expect((await client.listToolAudits({ runId: "r_dir" }))[0]?.toolName).toBe("query");
   });
+
+  it("streamTurnDirect 支持 StartTurnRequest 扩展字段与单次 headers/credentials 覆写", async () => {
+    const calls: Array<{ headers: Headers; credentials?: RequestCredentials; body: string }> = [];
+    const client = new AgentClient({
+      baseUrl: "https://api.example.com",
+      getHeaders: () => ({
+        Authorization: "Bearer old-token",
+        "Content-Type": "text/plain"
+      }),
+      fetchImpl: async (_input, init) => {
+        calls.push({
+          headers: new Headers(init?.headers),
+          credentials: init?.credentials,
+          body: String(init?.body ?? "")
+        });
+        const sse =
+          'event: done\ndata: {"seq":1,"finishReason":"stop","usage":{}}\n\n';
+        return new Response(sse, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" }
+        });
+      }
+    });
+    const lastSeq = await client.streamTurnDirect(
+      { message: "hi", mode: "bi", customExtField: "ext-ok" },
+      {
+        headers: {
+          "X-Custom-Tenant": "t-123",
+          authorization: "Bearer new-token"
+        },
+        credentials: "include"
+      }
+    );
+    expect(lastSeq).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers.get("X-Custom-Tenant")).toBe("t-123");
+    // 大小写不敏感覆盖：严禁出现 "Bearer old-token, Bearer new-token" 撞键拼接
+    expect(calls[0]!.headers.get("Authorization")).toBe("Bearer new-token");
+    expect(calls[0]!.headers.get("Content-Type")).toBe("application/json");
+    expect(calls[0]!.credentials).toBe("include");
+    expect(JSON.parse(calls[0]!.body).customExtField).toBe("ext-ok");
+  });
 });
