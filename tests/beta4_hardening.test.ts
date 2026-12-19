@@ -161,7 +161,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect((parsed.payload as { delta: string }).delta).toBe("  保留前导空格");
   });
 
-  it("reduceTurnFrame 双端对齐：终态收敛 running 步骤、不越权猜 phase、严格 camelCase、保留父子/HITL 字段与脱水往返", () => {
+  it("reduceTurnFrame 双端对齐：不越权猜 phase、step_start 重入清零、终态收敛 running 步骤与脱水往返无损", () => {
     let state = createInitialTurnState();
     state = { ...state, extra: { hostTag: "custom-slot" } };
     state = reduceTurnFrame(
@@ -274,6 +274,40 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     );
     expect(afterLate.phase).toBe("done");
 
+    // dehydrateTurnState + hydrateTurnState + TurnController.loadState 往返无损（含 P1-9 父子 4 字段）
+    const snap = dehydrateTurnState(state);
+    const rehydrated = hydrateTurnState(snap);
+    expect(rehydrated.phase).toBe("done");
+    expect(rehydrated.steps[0]?.status).toBe("warn");
+    expect(rehydrated.steps[0]?.toolCallId).toBe("tc_1");
+    expect(rehydrated.steps[0]?.parentStepId).toBe("p_0");
+    expect(rehydrated.steps[0]?.subagentId).toBe("sa_1");
+    expect(rehydrated.steps[0]?.subagentTitle).toBe("子代理");
+    expect(rehydrated.pendingHitl?.customInputLabel).toBe("其他补充意见");
+
+    const ctrl = new TurnController();
+    ctrl.loadState(rehydrated);
+    const revRes = ctrl.buildHitlResolution("", undefined, undefined, {
+      action: "revise",
+      customInput: "我要改时间范围"
+    });
+    expect(revRes).toEqual({
+      requestId: "req_h1",
+      selectedOptionId: "",
+      approved: true,
+      action: "revise",
+      customInput: "我要改时间范围"
+    });
+    const cancelForm = ctrl.buildFormHitlResolution({ k: 1 }, ["cancel"], true, {
+      action: "cancel",
+      customInput: "暂不需要"
+    });
+    expect(cancelForm?.approved).toBe(false);
+    expect(cancelForm?.action).toBe("cancel");
+    expect(cancelForm?.customInput).toBe("暂不需要");
+  });
+
+  it("reduceTurnFrame 双端对齐：实时轨为空不越权补齐 transitions、parked_hitl 终态与阶段分类全分支", () => {
     // 实时轨为空时，done.telemetry.transitions 不再越权补齐；仅 hydrateTurnState 保留标准 camelCase transitions
     let emptyTr = createInitialTurnState();
     emptyTr = reduceTurnFrame(
@@ -312,23 +346,14 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     );
     expect(hitlParked.phase).toBe("parked_hitl");
 
-    // dehydrateTurnState + hydrateTurnState + TurnController.loadState 往返无损（含 P1-9 父子 4 字段）
-    const snap = dehydrateTurnState(state);
-    const rehydrated = hydrateTurnState(snap);
-    expect(rehydrated.phase).toBe("done");
-    expect(rehydrated.steps[0]?.status).toBe("warn");
-    expect(rehydrated.steps[0]?.toolCallId).toBe("tc_1");
-    expect(rehydrated.steps[0]?.parentStepId).toBe("p_0");
-    expect(rehydrated.steps[0]?.subagentId).toBe("sa_1");
-    expect(rehydrated.steps[0]?.subagentTitle).toBe("子代理");
-    expect(rehydrated.pendingHitl?.customInputLabel).toBe("其他补充意见");
-
-    // 额外覆盖 getTurnPhaseCategory 全部分支、error 帧收敛、dehydrateTurnState 富产物往返与在途 cancelActiveRun
+    // 额外覆盖 getTurnPhaseCategory 其余分支
     expect(getTurnPhaseCategory("call_llm")).toBe("thinking");
     expect(getTurnPhaseCategory("exit_gate")).toBe("synthesizing");
     expect(getTurnPhaseCategory("parked_hitl")).toBe("paused");
     expect(getTurnPhaseCategory(null)).toBe("preparing");
+  });
 
+  it("reduceTurnFrame error 帧收敛与富产物脱水往返", () => {
     let errTurn = createInitialTurnState();
     errTurn = reduceTurnFrame(
       errTurn,
@@ -387,27 +412,6 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect(errSnap.evidenceTables).toHaveLength(1);
     expect(errSnap.tasks).toHaveLength(1);
     expect(errSnap.error?.errorCode).toBe("UPSTREAM_ERR");
-
-    const ctrl = new TurnController();
-    ctrl.loadState(rehydrated);
-    const revRes = ctrl.buildHitlResolution("", undefined, undefined, {
-      action: "revise",
-      customInput: "我要改时间范围"
-    });
-    expect(revRes).toEqual({
-      requestId: "req_h1",
-      selectedOptionId: "",
-      approved: true,
-      action: "revise",
-      customInput: "我要改时间范围"
-    });
-    const cancelForm = ctrl.buildFormHitlResolution({ k: 1 }, ["cancel"], true, {
-      action: "cancel",
-      customInput: "暂不需要"
-    });
-    expect(cancelForm?.approved).toBe(false);
-    expect(cancelForm?.action).toBe("cancel");
-    expect(cancelForm?.customInput).toBe("暂不需要");
   });
 
   it("ConversationSessionController 消除 done->detail 解锁竞态，TaskBoardController 保留在途 SSE 新任务并驱逐终态覆盖", async () => {

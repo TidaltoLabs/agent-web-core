@@ -2,7 +2,7 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
-## [Unreleased]
+## [1.1.0-rc.1] - 2026-12-19
 
 ### 破坏性变更
 - **`@tidaltolabs/agent-state` 对齐 M29a 协议精简与 D35 语义**：

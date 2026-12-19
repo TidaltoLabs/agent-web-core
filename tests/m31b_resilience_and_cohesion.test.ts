@@ -896,7 +896,7 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     bindSpy.mockRestore();
   });
 
-  it("审查 P1/P2 回归：401 刷新失败直停、SeqStore 淘汰与回滚、resumeIfActive/batcher 取消与边界加固", async () => {
+  it("审查 P1/P2 回归（1）：401 刷新失败直停、零退避无 NaN 与空/流请求头保护", async () => {
     // P1-1：onUnauthorized 抛错包装为 UNAUTHORIZED_REFRESH_FAILED（retryable=false），streamRun 不重试
     let streamFetchCalls = 0;
     let refreshCalls = 0;
@@ -946,7 +946,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     });
     expect(seenBodyCts.find((x) => x.url === "/null-body")?.ct).toBeNull();
     expect(seenBodyCts.find((x) => x.url === "/stream-body")?.ct).toBeNull();
+  });
 
+  it("审查 P1/P2 回归（2）：SeqStore 降级兜底、TTL/maxEntries 淘汰与半写入回滚", () => {
     // P1-2：markStorageUnavailable 清空 unpersistedRuns/unpersistedByConv，随后 saveRunCheckpoint 走 fallback 读回最新
     const s2Data = new Map<string, string>();
     let s2Mode: "quota" | "security" = "quota";
@@ -1027,7 +1029,14 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       rbStore.clearConversationRun("c_orph");
       expect(rbData.has("rb:run:r_orphan")).toBe(false);
       rbStore.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
+  it("审查 P1/P2 回归（3）：resumeIfActive 重置与还原、batcher 取消及 TaskBoard 切会话防串台", async () => {
+    vi.useFakeTimers();
+    try {
       // P1-5：resumeIfActive 非热续流默认强制 afterSeq=0 并 reset；显式 afterSeq>0 跳过 reset；无活跃 run 还原 bindConversation
       const seenUrls: string[] = [];
       let activeForC2: string | null = "r_new2";
@@ -1170,7 +1179,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
 
+  it("审查 P1/P2 回归（4）：原型污染防护、熔断终态与 HITL 表单校验", () => {
     // P2-1 / P2-2 / P2-3：custom_artifact merge/append 防原型污染、circuit_breaker 强制 phase=failed、dehydrate 过滤空 metadata、isPlainRecord 排除内置对象
     let artSt = createInitialTurnState();
     artSt = reduceTurnFrame(
@@ -1220,7 +1231,7 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     expect(validateHitlFormValues(fReq, { d: "0050-02-29" }).d).toBeTruthy();
   });
 
-  it("复审 P1 回归：readIndex SecurityError 降级不锁旧游标、indexKey Quota 实时重算序列化与微修覆盖", async () => {
+  it("复审 P1 回归（1）：readIndex/rollback SecurityError 降级与 indexKey Quota 实时重算序列化", () => {
     // 1. readIndex() 抛 SecurityError 后再 saveRunCheckpoint 必须走 fallback 立即可读最新游标
     const secIdxData = new Map<string, string>();
     let throwSecOnIndex = false;
@@ -1305,7 +1316,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     expect(savedIdxRaw).not.toContain("r_old_idx");
     expect(savedIdxRaw).toContain("r_new_idx");
     idxQStore.dispose();
+  });
 
+  it("复审 P1 回归（2）：Quota 淘汰防复活、streamDirect 401 直停、宽限回退与异常取消 batcher", async () => {
     // 3. Quota 淘汰 pendingWrites 条目后 flush() 不复活（且 flush 动态弹出）
     vi.useFakeTimers();
     try {
@@ -1431,7 +1444,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
 
+  it("复审 P1 回归（3）：custom_artifact mode=append 防 __proto__ 原型污染", () => {
     // 8. custom_artifact mode: "append" 防 __proto__ 原型污染
     let appSt = createInitialTurnState();
     appSt = reduceTurnFrame(
