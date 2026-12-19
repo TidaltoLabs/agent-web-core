@@ -8,9 +8,9 @@
 
 ```mermaid
 flowchart LR
-    Prot["@tidaltolabs/agent-protocol@1.0.0-beta.8"]
-    Client["@tidaltolabs/agent-client@1.0.0-beta.8 (SSE 传输 + 断线重连 + REST)"]
-    State["@tidaltolabs/agent-state@1.0.0-beta.8 (12 态归约 + Session + TaskBoard + HITL Form)"]
+    Prot["@tidaltolabs/agent-protocol@1.0.0"]
+    Client["@tidaltolabs/agent-client@1.0.0 (SSE 传输 + 断线重连 + REST)"]
+    State["@tidaltolabs/agent-state@1.0.0 (12 态归约 + Session + TaskBoard + HITL Form)"]
     Demo["任意宿主 UI (Vue / React / agent-web-demo)"]
 
     Prot --> Client
@@ -21,17 +21,17 @@ flowchart LR
 
 | 子包 | 当前版本 | 路径 | 职责摘要 |
 |---|---|---|---|
-| **`@tidaltolabs/agent-client`** | `1.0.0-beta.8` | [packages/agent-client](packages/agent-client/README.md) | 增量 SSE 解析、401 续期重放、`?afterSeq=` 指数退避续流、会话 CRUD、活跃运行恢复与审计/产物接口 |
-| **`@tidaltolabs/agent-state`** | `1.0.0-beta.8` | [packages/agent-state](packages/agent-state/README.md) | 19 类事件归约器（`reduceTurnFrame`）、`hydrateTurnState`、`TurnController`、`ConversationSessionController`、`TaskBoardController`、`hitl-form`、`audit-steps`、`createFrameBatcher` |
+| **`@tidaltolabs/agent-client`** | `1.0.0` | [packages/agent-client](packages/agent-client/README.md) | 增量 SSE 解析、401 续期重放、`?afterSeq=` 指数退避续流、会话 CRUD、活跃运行恢复与审计/产物接口 |
+| **`@tidaltolabs/agent-state`** | `1.0.0` | [packages/agent-state](packages/agent-state/README.md) | 19 类事件归约器（`reduceTurnFrame`）、`hydrateTurnState`、`TurnController`、`ConversationSessionController`、`TaskBoardController`、`hitl-form`、`audit-steps`、`createFrameBatcher` |
 
 ## 安装
 
 ```bash
 # 推荐一次性安装完整无头 SDK（精确对齐 beta.8）
-pnpm add @tidaltolabs/agent-protocol@1.0.0-beta.8 @tidaltolabs/agent-client@1.0.0-beta.8 @tidaltolabs/agent-state@1.0.0-beta.8
+pnpm add @tidaltolabs/agent-protocol@1.0.0 @tidaltolabs/agent-client@1.0.0 @tidaltolabs/agent-state@1.0.0
 
 # 或跟随 npm beta dist-tag
-pnpm add @tidaltolabs/agent-protocol@beta @tidaltolabs/agent-client@beta @tidaltolabs/agent-state@beta
+pnpm add @tidaltolabs/agent-protocol @tidaltolabs/agent-client @tidaltolabs/agent-state
 ```
 
 ## 文档导航

@@ -1,6 +1,6 @@
 # agent-web-core 完整 API 与参数参考
 
-本文档列出 `@tidaltolabs/agent-client@1.0.0-beta.8` 与 `@tidaltolabs/agent-state@1.0.0-beta.8` 的完整导出接口、方法签名与配置选项。
+本文档列出 `@tidaltolabs/agent-client@1.0.0` 与 `@tidaltolabs/agent-state@1.0.0` 的完整导出接口、方法签名与配置选项。
 
 ---
 
