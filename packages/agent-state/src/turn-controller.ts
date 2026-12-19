@@ -161,8 +161,8 @@ export class TurnController {
 
   /**
    * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入构造标准确认回执（显式输出 HitlAction）。
-   * 对用户传入的 `payload`（含 `payload.values`）执行受保护键剥离防注入；当 `kind === "approval"` 且
-   * `action === "confirm"` 时严格仅注入服务端受信的顶层 `toolName` 与 `argumentsHash` 以维持服务端审批闭环。
+   * 对用户传入的 `payload`（含嵌套对象/数组）执行递归受保护键剥离防注入；当 `kind === "approval"` 时，
+   * 无论 `confirm`/`cancel`/`revise` 均从受信 `request.metadata` 注入顶层 `toolName`（**仅 `confirm` 注入 `argumentsHash`**）。
    */
   buildHitlResolution(
     selectedOptionId: string,
@@ -178,28 +178,18 @@ export class TurnController {
       options?.action ?? (approved === false ? "cancel" : "confirm");
     // 与后端 schemas.py 100% 对齐：cancel/revise 默认且强制 approved: false，confirm 为 approved: true
     const resolvedApproved = resolvedAction === "confirm";
+    const trusted = extractTrustedApprovalMeta(pending, {
+      includeArgumentsHash: resolvedAction === "confirm"
+    });
     let safePayload: Record<string, unknown> | undefined;
     if (payload !== undefined) {
+      // stripProtectedHitlKeys 已递归深清理 payload 及其嵌套 values / 对象 / 数组，绝不回退采纳调用方传入的 toolName / argumentsHash
       const cleanedTop = stripProtectedHitlKeys(payload, pending, options?.extraProtectedKeys);
-      if (cleanedTop.values && typeof cleanedTop.values === "object" && !Array.isArray(cleanedTop.values)) {
-        cleanedTop.values = stripProtectedHitlKeys(
-          cleanedTop.values as Record<string, unknown>,
-          pending,
-          options?.extraProtectedKeys
-        );
-      }
-      if (pending.kind === "approval" && resolvedAction === "confirm") {
-        // 严格仅信任服务端下发的 request.metadata，严禁回退采纳调用方传入的 toolName / argumentsHash
-        const trusted = extractTrustedApprovalMeta(pending);
-        if (trusted.toolName !== undefined) cleanedTop.toolName = trusted.toolName;
-        if (trusted.argumentsHash !== undefined) cleanedTop.argumentsHash = trusted.argumentsHash;
-      }
+      if (trusted.toolName !== undefined) cleanedTop.toolName = trusted.toolName;
+      if (trusted.argumentsHash !== undefined) cleanedTop.argumentsHash = trusted.argumentsHash;
       safePayload = cleanedTop;
-    } else if (pending.kind === "approval" && resolvedAction === "confirm") {
-      const trusted = extractTrustedApprovalMeta(pending);
-      if (Object.keys(trusted).length > 0) {
-        safePayload = { ...trusted };
-      }
+    } else if (Object.keys(trusted).length > 0) {
+      safePayload = { ...trusted };
     }
     return {
       requestId: pending.requestId,

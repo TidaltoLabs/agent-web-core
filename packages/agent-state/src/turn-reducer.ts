@@ -227,6 +227,16 @@ function applyPhaseChanged(
   };
 }
 
+function inferTerminalPhaseFromStatus(status: TurnPhaseStatus): TurnPhase {
+  if (status === "error") {
+    return "failed";
+  }
+  if (status === "cancelled") {
+    return "cancelled";
+  }
+  return "done";
+}
+
 function applyDone(
   state: TurnViewState,
   nextBase: TurnViewState,
@@ -236,11 +246,13 @@ function applyDone(
   const isCircuitBreaker = p.finishReason === "circuit_breaker";
   let resolvedPhase: TurnPhase;
   let nextStatus: TurnPhaseStatus;
-  if (isTerminalPhase(state.phase)) {
-    // 坚守终态单调保护：已进入 done/cancelled/failed/parked_hitl 后不覆写既有终态与元信息，仅按需补空
-    resolvedPhase = state.phase;
+  if (isTerminalTurnState(state)) {
+    // 坚守终态单调保护：已进入终态 phase 或终态 status（含 phase === null && status === "error" 等）后不覆写既有终态与元信息，仅按需补空
+    resolvedPhase = isTerminalPhase(state.phase)
+      ? state.phase
+      : inferTerminalPhaseFromStatus(state.status);
     nextStatus = alignStatusWithTerminalPhase(
-      state.phase,
+      resolvedPhase,
       state.status,
       state.finishReason ?? p.finishReason
     );
@@ -307,11 +319,15 @@ function applyError(
 ): TurnViewState {
   const cleaned = cleanDanglingContent(state.content, state.chartsById, state.customArtifactsById);
   const finalizedSteps = finalizeRunningSteps(state.steps, "error");
-  // 若已处于非 failed 终态（done/cancelled/parked_hitl），保持原终态与错误字段不被覆写
-  if (isTerminalPhase(state.phase) && state.phase !== "failed") {
+  // 若已处于非 failed/error 终态（含 phase === null 且 status 为 completed/refused/cancelled），保持原终态与错误字段不被覆写
+  if (isTerminalTurnState(state) && state.phase !== "failed" && state.status !== "error") {
+    const resolvedPhase = isTerminalPhase(state.phase)
+      ? state.phase
+      : inferTerminalPhaseFromStatus(state.status);
     return {
       ...nextBase,
-      status: alignStatusWithTerminalPhase(state.phase, state.status),
+      phase: resolvedPhase,
+      status: alignStatusWithTerminalPhase(resolvedPhase, state.status),
       steps: finalizedSteps,
       cleanContent: cleaned.cleanContent,
       chartPlaceholders: cleaned.chartPlaceholders,

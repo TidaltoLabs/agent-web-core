@@ -1,6 +1,7 @@
 import type {
   AgentClient,
   ConversationDetailParams,
+  ConversationDetailResponse,
   ConversationSummary,
   CreateConversationRequest,
   HitlResolution,
@@ -43,9 +44,15 @@ export interface ConversationSessionOptions {
   defaultMode?: string;
   taskBoard?: TaskBoardController;
   batchFrames?: boolean;
+  /** 服务端是否启用会话持久化查询端点（默认 `true`；设为 `false` 时流结束后跳过 `getConversationDetail` 并保留流式结果）。 */
+  conversationsEnabled?: boolean;
   /** 实时帧回调；第二个参数始终为包含本帧的最新归约后 `TurnViewState`（兼容 `batchFrames: true`）。 */
   onFrame?: (frame: SseEventFrame, state: TurnViewState) => void;
   onReconnect?: (info: StreamReconnectEvent) => void;
+}
+
+function isNotFoundHttpError(err: unknown): boolean {
+  return err !== null && typeof err === "object" && "status" in err && (err as { status?: unknown }).status === 404;
 }
 
 /**
@@ -57,6 +64,7 @@ export class ConversationSessionController {
   private readonly client: AgentClient;
   private readonly taskBoard?: TaskBoardController;
   private readonly batchFrames: boolean;
+  private conversationsEnabled: boolean;
   private readonly externalOnFrame?: (frame: SseEventFrame, state: TurnViewState) => void;
   private readonly externalOnReconnect?: (info: StreamReconnectEvent) => void;
   public readonly turnController = new TurnController();
@@ -78,6 +86,7 @@ export class ConversationSessionController {
     this.client = options.client;
     this.taskBoard = options.taskBoard;
     this.batchFrames = options.batchFrames ?? false;
+    this.conversationsEnabled = options.conversationsEnabled ?? true;
     this.externalOnFrame = options.onFrame;
     this.externalOnReconnect = options.onReconnect;
     this.latestReducedTurn = this.turnController.getState();
@@ -96,6 +105,39 @@ export class ConversationSessionController {
     };
     this.unsubTurn = this.turnController.subscribe((turnState) => {
       if (this.syncingTurn || this.disposed) return;
+      const hasPendingBatch = Boolean(this.batcher?.hasPending?.());
+      const isShadowAhead =
+        hasPendingBatch ||
+        (this.latestReducedTurn.runId !== null &&
+          this.latestReducedTurn.runId === turnState.runId &&
+          this.latestReducedTurn.lastSeq > turnState.lastSeq);
+      if (isShadowAhead) {
+        // batchFrames 挂起窗口内（如 toggleThinking/toggleStep），严禁用落后的 turnState 整对象覆写影子状态，仅增量同步 UI 折叠字段
+        const stepExpandedMap = new Map<string, boolean>();
+        for (const s of turnState.steps) {
+          stepExpandedMap.set(s.stepId, s.expanded);
+        }
+        let stepsChanged = false;
+        const nextSteps = this.latestReducedTurn.steps.map((s) => {
+          const exp = stepExpandedMap.get(s.stepId);
+          if (exp !== undefined && exp !== s.expanded) {
+            stepsChanged = true;
+            return { ...s, expanded: exp };
+          }
+          return s;
+        });
+        this.latestReducedTurn = {
+          ...this.latestReducedTurn,
+          thinking: {
+            ...this.latestReducedTurn.thinking,
+            collapsed: turnState.thinking.collapsed,
+            autoCollapsed: turnState.thinking.autoCollapsed
+          },
+          steps: stepsChanged ? nextSteps : this.latestReducedTurn.steps
+        };
+        this.patchState({ activeTurn: turnState });
+        return;
+      }
       this.latestReducedTurn = turnState;
       const patch: { activeTurn: TurnViewState; streaming?: boolean; activeRunId?: string | null } = {
         activeTurn: turnState
@@ -142,6 +184,13 @@ export class ConversationSessionController {
     if (mode && mode !== this.state.mode) this.patchState({ mode });
   }
 
+  /**
+   * 动态切换服务端会话详情持久化端点开关（用于无表模式或运行时特性探测结果回写）。
+   */
+  setConversationsEnabled(enabled: boolean): void {
+    this.conversationsEnabled = enabled;
+  }
+
   private isStale(epoch: number, ac?: AbortController | null): boolean {
     return Boolean(ac?.signal.aborted) || this.disposed || epoch !== this.opEpoch;
   }
@@ -185,6 +234,17 @@ export class ConversationSessionController {
     }
     this.externalOnFrame?.(frame, this.latestReducedTurn);
   };
+
+  private finishStreamWithoutDetail(ac: AbortController, resolvedCid: string): void {
+    if (this.abortController === ac) this.abortController = null;
+    this.runInFlight = false;
+    this.patchState({
+      ...(resolvedCid ? { currentConversationUid: resolvedCid } : {}),
+      activeTurn: this.turnController.getState(),
+      streaming: false,
+      activeRunId: null
+    });
+  }
 
   private finishRefreshedStream(
     ac: AbortController,
@@ -503,13 +563,22 @@ export class ConversationSessionController {
         if (this.isStale(epoch, ac)) return resolvedCid;
         this.batcher?.flush();
       }
-      if (!resolvedCid) {
-        if (this.abortController === ac) this.abortController = null;
-        this.runInFlight = false;
-        this.patchState({ streaming: false, activeRunId: null });
+      if (!resolvedCid || !this.conversationsEnabled) {
+        this.finishStreamWithoutDetail(ac, resolvedCid);
         return resolvedCid;
       }
-      const detail = await this.client.getConversationDetail(resolvedCid);
+      let detail: ConversationDetailResponse;
+      try {
+        detail = await this.client.getConversationDetail(resolvedCid);
+      } catch (detailErr) {
+        if (this.isStale(epoch, ac)) return resolvedCid;
+        if (isNotFoundHttpError(detailErr)) {
+          // 无表模式或后端返回 404 时优雅保留流式归约结果与 activeTurn，绝不将已成功对话标为失败
+          this.finishStreamWithoutDetail(ac, resolvedCid);
+          return resolvedCid;
+        }
+        throw detailErr;
+      }
       if (this.isStale(epoch, ac)) return resolvedCid;
       const refreshedTurns = normalizeConversationTurns(detail.messages);
       if (this.abortController === ac) this.abortController = null;

@@ -1,4 +1,5 @@
 import type { HitlAction, HitlRequestPayload, HitlResolution } from "@tidaltolabs/agent-protocol";
+import { isPlainRecord } from "./turn-clone.js";
 import type { TurnViewState } from "./turn-reducer.js";
 
 /**
@@ -69,31 +70,114 @@ export interface BuildSafeHitlResolutionParams {
   extraProtectedKeys?: ReadonlyArray<string>;
 }
 
+const MAX_SANITIZE_DEPTH = 64;
+
+function snakeToCamel(key: string): string {
+  const parts = key.split("_");
+  if (parts.length <= 1) {
+    return key;
+  }
+  return (
+    parts[0]! +
+    parts
+      .slice(1)
+      .filter((p) => p.length > 0)
+      .map((p) => p[0]!.toUpperCase() + p.slice(1))
+      .join("")
+  );
+}
+
+function camelToSnake(key: string): string {
+  return key.replace(/([A-Z])/g, "_$1").toLowerCase().replace(/^_+/, "");
+}
+
+function defineOwnProp(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+}
+
+/**
+ * 双向展开 `snake_case ↔ camelCase` 保护键并统一 `toLowerCase()` 归一化（与后端 `_sanitize.py` 对称）。
+ */
 function resolveProtectedKeySet(
   requestOrKeys?: HitlRequestPayload | ReadonlyArray<string>,
   extraProtectedKeys?: ReadonlyArray<string>
 ): Set<string> {
-  const keys = new Set<string>(DEFAULT_PROTECTED_HITL_KEYS);
+  const rawKeys: string[] = [...DEFAULT_PROTECTED_HITL_KEYS];
   if (Array.isArray(requestOrKeys)) {
     for (const k of requestOrKeys) {
-      if (k) keys.add(String(k));
+      if (k) rawKeys.push(String(k));
     }
   } else if (requestOrKeys && typeof requestOrKeys === "object" && "metadata" in requestOrKeys) {
     const rawList = requestOrKeys.metadata?.protectedKeys;
     if (Array.isArray(rawList)) {
       for (const k of rawList) {
         if (typeof k === "string" && k.trim()) {
-          keys.add(k.trim());
+          rawKeys.push(k.trim());
         }
       }
     }
   }
   if (extraProtectedKeys) {
     for (const k of extraProtectedKeys) {
-      if (k) keys.add(String(k));
+      if (k) rawKeys.push(String(k));
     }
   }
-  return keys;
+  const expanded = new Set<string>();
+  for (const raw of rawKeys) {
+    const k = raw.trim();
+    if (!k) continue;
+    const low = k.toLowerCase();
+    expanded.add(low);
+    expanded.add(snakeToCamel(k).toLowerCase());
+    expanded.add(snakeToCamel(low).toLowerCase());
+    expanded.add(camelToSnake(k).toLowerCase());
+  }
+  return expanded;
+}
+
+function stripValueRecursive(
+  value: unknown,
+  blocked: ReadonlySet<string>,
+  depth: number,
+  seen: WeakSet<object>
+): unknown {
+  if (depth > MAX_SANITIZE_DEPTH) {
+    return "[REDACTED_DEPTH]";
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return "[REDACTED_CYCLE]";
+    }
+    seen.add(value);
+    try {
+      return value.map((item) => stripValueRecursive(item, blocked, depth + 1, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (isPlainRecord(value)) {
+    if (seen.has(value)) {
+      return "[REDACTED_CYCLE]";
+    }
+    seen.add(value);
+    try {
+      const cleaned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (!blocked.has(k.toLowerCase())) {
+          defineOwnProp(cleaned, k, stripValueRecursive(v, blocked, depth + 1, seen));
+        }
+      }
+      return cleaned;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
 }
 
 function parseFiniteNumeric(raw: unknown): number | null {
@@ -133,24 +217,20 @@ export function getHitlRevisionMeta(request: HitlRequestPayload | null | undefin
 }
 
 /**
- * 依据 `C18` 从用户输入或初始回显字典中剔除全部受保护的内部服务端键，返回干净浅拷贝。
+ * 依据 `C18` 从用户输入或初始回显字典中递归深清理全部受保护的内部服务端键：
+ * 大小写不敏感、自动双向展开 `snake_case ↔ camelCase`、支持嵌套对象/数组及循环引用安全截断（与后端 `_sanitize.py` 100% 对称）。
  */
 export function stripProtectedHitlKeys(
   record: Readonly<Record<string, unknown>> | null | undefined,
   requestOrKeys?: HitlRequestPayload | ReadonlyArray<string>,
   extraProtectedKeys?: ReadonlyArray<string>
 ): Record<string, unknown> {
-  if (!record || typeof record !== "object") {
+  if (!record || typeof record !== "object" || Array.isArray(record)) {
     return {};
   }
   const protectedSet = resolveProtectedKeySet(requestOrKeys, extraProtectedKeys);
-  const cleaned: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(record)) {
-    if (!protectedSet.has(k)) {
-      cleaned[k] = v;
-    }
-  }
-  return cleaned;
+  const res = stripValueRecursive(record, protectedSet, 0, new WeakSet<object>());
+  return isPlainRecord(res) ? res : {};
 }
 
 /**
@@ -382,20 +462,23 @@ export function isHitlTurnResolved(
 }
 
 /**
- * 从受信 `approval` 请求 `metadata` 提取顶层审批闭环元信息（`toolName` 与 `argumentsHash`）。
+ * 从受信 `approval` 请求 `metadata` 提取顶层审批闭环元信息：
+ * 无论 `confirm`/`cancel`/`revise` 均可提取 `toolName`；`argumentsHash` 仅在 `includeArgumentsHash !== false`（即 `confirm` 放行）时提取。
  */
 export function extractTrustedApprovalMeta(
-  request: HitlRequestPayload
+  request: HitlRequestPayload,
+  options?: { includeArgumentsHash?: boolean }
 ): { toolName?: string; argumentsHash?: string } {
   if (request.kind !== "approval") {
     return {};
   }
+  const includeArgumentsHash = options?.includeArgumentsHash ?? true;
   const meta = request.metadata;
   const out: { toolName?: string; argumentsHash?: string } = {};
   if (meta && typeof meta.toolName === "string" && meta.toolName.trim()) {
     out.toolName = meta.toolName.trim();
   }
-  if (meta && typeof meta.argumentsHash === "string" && meta.argumentsHash.trim()) {
+  if (includeArgumentsHash && meta && typeof meta.argumentsHash === "string" && meta.argumentsHash.trim()) {
     out.argumentsHash = meta.argumentsHash.trim();
   }
   return out;
@@ -403,8 +486,8 @@ export function extractTrustedApprovalMeta(
 
 /**
  * 构造符合 C17/C18 规范的安全 `HitlResolution`（修订上限耗尽时强制忽略残留 `customInput` 消除死锁）。
- * 当 `request.kind === "approval"` 且 `action === "confirm"` 时，从受信 `request.metadata` 透传
- * 顶层 `toolName` 与 `argumentsHash` 至 `payload`，确保服务端 `RiskApprovalBeforeToolHook` 校验闭环。
+ * 当 `request.kind === "approval"` 时，无论 `confirm`/`cancel`/`revise` 均从受信 `request.metadata` 透传顶层 `toolName`；
+ * **仅 `action === "confirm"`** 时透传 `argumentsHash` 放行凭证，绝不回退读取调用方不可信入参。
  */
 export function buildSafeHitlResolution(
   request: HitlRequestPayload,
@@ -432,7 +515,9 @@ export function buildSafeHitlResolution(
 
   const sanitizedValues =
     params.values !== undefined ? stripProtectedHitlKeys(params.values, request, params.extraProtectedKeys) : undefined;
-  const approvalMeta = resolvedAction === "confirm" ? extractTrustedApprovalMeta(request) : {};
+  const approvalMeta = extractTrustedApprovalMeta(request, {
+    includeArgumentsHash: resolvedAction === "confirm"
+  });
   const hasApprovalMeta = Object.keys(approvalMeta).length > 0;
 
   const payload =

@@ -51,6 +51,8 @@ interface PersistedStateSnapshot {
   entries: PersistedEntry[];
   tombstones?: Record<string, number>;
   convTombstones?: Record<string, number>;
+  tombstoneVersions?: Record<string, number>;
+  convTombstoneVersions?: Record<string, number>;
 }
 
 const DEFAULT_MAX_ENTRIES = 64;
@@ -110,6 +112,42 @@ function pruneTombstones(
     .sort((a, b) => b[1] - a[1])
     .slice(0, MAX_TOMBSTONES);
   return Object.fromEntries(entries);
+}
+
+function pruneTombstonePair(
+  srcTs: Record<string, number> | undefined,
+  srcVer: Record<string, number> | undefined,
+  nowMs: number,
+  ttlMs: number
+): { ts: Record<string, number>; ver: Record<string, number> } {
+  const ts = pruneTombstones(srcTs, nowMs, ttlMs);
+  const ver: Record<string, number> = {};
+  if (srcVer) {
+    for (const key of Object.keys(ts)) {
+      const v = srcVer[key];
+      if (typeof v === "number" && Number.isFinite(v)) {
+        ver[key] = v;
+      }
+    }
+  }
+  return { ts, ver };
+}
+
+/**
+ * 判断待写入或待读取的 `pending` 条目是否已被远端 tombstone 击杀：
+ * - `savedAt < deletedAt` 必拦截，`savedAt > deletedAt` 必放行；
+ * - 同毫秒（`savedAt === deletedAt`）时结合单调 `version` 判定，防止「先删后同毫秒重建」误杀合法新记录；
+ * - 若远端 tombstone 缺省版本字段（兼容旧格式快照），同毫秒保守拦截。
+ */
+function isEntryTombstoned(
+  entry: PersistedEntry,
+  deletedAt: number | undefined,
+  deletedVer: number | undefined
+): boolean {
+  if (deletedAt === undefined) return false;
+  if (entry.savedAt < deletedAt) return true;
+  if (entry.savedAt > deletedAt) return false;
+  return deletedVer !== undefined ? entry.version <= deletedVer : true;
 }
 
 /**
@@ -258,7 +296,9 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         .map((x) => ({ ...x, savedAt: typeof x.savedAt === "number" ? x.savedAt : 0, version: typeof x.version === "number" ? x.version : version }));
       const tombstones = parsed.tombstones && typeof parsed.tombstones === "object" ? parsed.tombstones : undefined;
       const convTombstones = parsed.convTombstones && typeof parsed.convTombstones === "object" ? parsed.convTombstones : undefined;
-      return { version, entries, tombstones, convTombstones };
+      const tombstoneVersions = parsed.tombstoneVersions && typeof parsed.tombstoneVersions === "object" ? parsed.tombstoneVersions : undefined;
+      const convTombstoneVersions = parsed.convTombstoneVersions && typeof parsed.convTombstoneVersions === "object" ? parsed.convTombstoneVersions : undefined;
+      return { version, entries, tombstones, convTombstones, tombstoneVersions, convTombstoneVersions };
     } catch (err) {
       if (err instanceof SyntaxError || (err instanceof Error && err.message === "invalid snapshot")) {
         try { this.storage.removeItem(this.stateKey); } catch (rmErr) { if (!isQuotaError(rmErr)) this.disableStorage(); }
@@ -275,36 +315,56 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     const remote = this.readSnap();
     if (this.unavailable) return;
     const nextVer = Math.max(remote.version, this.localVer) + 1;
-    const tombstones = pruneTombstones(remote.tombstones, nowMs, this.tombstoneTtlMs);
-    const convTombstones = pruneTombstones(remote.convTombstones, nowMs, this.tombstoneTtlMs);
+    const runPair = pruneTombstonePair(remote.tombstones, remote.tombstoneVersions, nowMs, this.tombstoneTtlMs);
+    const convPair = pruneTombstonePair(remote.convTombstones, remote.convTombstoneVersions, nowMs, this.tombstoneTtlMs);
+    const tombstones = runPair.ts;
+    const tombstoneVersions = runPair.ver;
+    const convTombstones = convPair.ts;
+    const convTombstoneVersions = convPair.ver;
     const byRun = new Map<string, PersistedEntry>();
 
     for (const e of remote.entries) {
       if (delRuns.has(e.runId) || (e.conversationUid && delConvs.has(e.conversationUid))) {
         tombstones[e.runId] = nowMs;
+        tombstoneVersions[e.runId] = nextVer;
         continue;
       }
       if (isExpired(e.savedAt, e.updatedAt, nowMs, this.ttlMs)) { this.dropRunMeta(e.runId); continue; }
       byRun.set(e.runId, e);
     }
-    for (const rid of delRuns) tombstones[rid] = nowMs;
-    for (const cid of delConvs) convTombstones[cid] = nowMs;
+    for (const rid of delRuns) {
+      tombstones[rid] = nowMs;
+      tombstoneVersions[rid] = nextVer;
+    }
+    for (const cid of delConvs) {
+      convTombstones[cid] = nowMs;
+      convTombstoneVersions[cid] = nextVer;
+    }
 
     const baseEntries = Array.from(byRun.values());
     const protectedIds = new Set<string>();
     const appliedUpserts: PersistedEntry[] = [];
     for (const raw of upserts) {
-      // 防双 Tab 节流删除复活：若该 runId/会话在远端存在更新或同刻 tombstone，丢弃旧 pending
+      // 防双 Tab 节流删除复活：结合时间戳与单调版本号判定（同毫秒重建且 version 更新时不误杀）
       const deletedRunAt = tombstones[raw.runId];
+      const deletedRunVer = tombstoneVersions[raw.runId];
       const deletedConvAt = raw.conversationUid ? convTombstones[raw.conversationUid] : undefined;
+      const deletedConvVer = raw.conversationUid ? convTombstoneVersions[raw.conversationUid] : undefined;
       if (
-        (deletedRunAt !== undefined && raw.savedAt <= deletedRunAt) ||
-        (deletedConvAt !== undefined && raw.savedAt <= deletedConvAt)
+        isEntryTombstoned(raw, deletedRunAt, deletedRunVer) ||
+        isEntryTombstoned(raw, deletedConvAt, deletedConvVer)
       ) {
         this.dropRunMeta(raw.runId);
         continue;
       }
-      if (deletedRunAt !== undefined) delete tombstones[raw.runId];
+      if (deletedRunAt !== undefined) {
+        delete tombstones[raw.runId];
+        delete tombstoneVersions[raw.runId];
+      }
+      if (deletedConvAt !== undefined && raw.conversationUid) {
+        delete convTombstones[raw.conversationUid];
+        delete convTombstoneVersions[raw.conversationUid];
+      }
       const merged = byRun.has(raw.runId)
         ? mergeEntry(byRun.get(raw.runId)!, { ...raw, version: nextVer })
         : { ...raw, version: nextVer };
@@ -327,14 +387,16 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
       const oldest = list.shift();
       if (oldest) this.dropRunMeta(oldest.runId);
     }
-    const cleanTombstones = pruneTombstones(tombstones, nowMs, this.tombstoneTtlMs);
-    const cleanConvTombstones = pruneTombstones(convTombstones, nowMs, this.tombstoneTtlMs);
+    const cleanRunPair = pruneTombstonePair(tombstones, tombstoneVersions, nowMs, this.tombstoneTtlMs);
+    const cleanConvPair = pruneTombstonePair(convTombstones, convTombstoneVersions, nowMs, this.tombstoneTtlMs);
     const buildPayload = (entries: PersistedEntry[]): string =>
       JSON.stringify({
         version: nextVer,
         entries,
-        ...(Object.keys(cleanTombstones).length > 0 ? { tombstones: cleanTombstones } : {}),
-        ...(Object.keys(cleanConvTombstones).length > 0 ? { convTombstones: cleanConvTombstones } : {})
+        ...(Object.keys(cleanRunPair.ts).length > 0 ? { tombstones: cleanRunPair.ts } : {}),
+        ...(Object.keys(cleanRunPair.ver).length > 0 ? { tombstoneVersions: cleanRunPair.ver } : {}),
+        ...(Object.keys(cleanConvPair.ts).length > 0 ? { convTombstones: cleanConvPair.ts } : {}),
+        ...(Object.keys(cleanConvPair.ver).length > 0 ? { convTombstoneVersions: cleanConvPair.ver } : {})
       });
 
     while (true) {
@@ -374,12 +436,32 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     return fb && fb.runId === entry.runId && fb.lastSeq > entry.lastSeq ? fb : toPublic(entry);
   }
 
+  private isPendingTombstoned(entry: PersistedEntry, snap: PersistedStateSnapshot): boolean {
+    const deletedRunAt = snap.tombstones?.[entry.runId];
+    const deletedRunVer = snap.tombstoneVersions?.[entry.runId];
+    const deletedConvAt = entry.conversationUid ? snap.convTombstones?.[entry.conversationUid] : undefined;
+    const deletedConvVer = entry.conversationUid ? snap.convTombstoneVersions?.[entry.conversationUid] : undefined;
+    return (
+      isEntryTombstoned(entry, deletedRunAt, deletedRunVer) ||
+      isEntryTombstoned(entry, deletedConvAt, deletedConvVer)
+    );
+  }
+
   getRunCheckpoint(runId: string): RunCheckpoint | null {
     const mem = this.pending.get(runId);
-    if (mem) return this.resolveEntry(mem, null);
-    if (!this.storage || this.unavailable) return this.fallback.getRunCheckpoint(runId);
+    if (!this.storage || this.unavailable) {
+      return mem ? this.resolveEntry(mem, null) : this.fallback.getRunCheckpoint(runId);
+    }
     const snap = this.readSnap();
     if (this.unavailable) return this.fallback.getRunCheckpoint(runId);
+    if (mem) {
+      // 节流窗内回查远端 tombstone，防止读到另一 Tab 已删除的幽灵记录
+      if (this.isPendingTombstoned(mem, snap)) {
+        this.dropRunMeta(runId);
+        return null;
+      }
+      return this.resolveEntry(mem, null);
+    }
     const remote = snap.entries.find((e) => e.runId === runId);
     const allowFallback = this.unpersistedIds.has(runId) ? this.fallback.getRunCheckpoint(runId) : null;
     return this.resolveEntry(remote, allowFallback);
@@ -399,8 +481,10 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     }
     this.fallback.saveRunCheckpoint(checkpoint);
     if (!this.storage || this.unavailable) return;
-    const entry: PersistedEntry = { ...toPublic(checkpoint), savedAt, version: this.localVer + 1 };
     const lastTs = this.lastWriteAt.get(checkpoint.runId);
+    const remoteVer = this.readSnap().version;
+    if (this.unavailable) return;
+    const entry: PersistedEntry = { ...toPublic(checkpoint), savedAt, version: Math.max(remoteVer, this.localVer) + 1 };
     if (this.throttleMs <= 0 || lastTs === undefined || savedAt - lastTs >= this.throttleMs) {
       this.pending.delete(checkpoint.runId);
       if (this.pending.size === 0) this.clearTimer();
@@ -423,12 +507,24 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
   }
 
   getConversationRun(conversationUid: string): RunCheckpoint | null {
-    for (const entry of this.pending.values()) {
-      if (entry.conversationUid === conversationUid) return this.resolveEntry(entry, null);
+    if (!this.storage || this.unavailable) {
+      for (const entry of this.pending.values()) {
+        if (entry.conversationUid === conversationUid) return this.resolveEntry(entry, null);
+      }
+      return this.fallback.getConversationRun(conversationUid);
     }
-    if (!this.storage || this.unavailable) return this.fallback.getConversationRun(conversationUid);
     const snap = this.readSnap();
     if (this.unavailable) return this.fallback.getConversationRun(conversationUid);
+    for (const entry of Array.from(this.pending.values())) {
+      if (entry.conversationUid === conversationUid) {
+        // 节流窗内回查远端 tombstone，防止读到另一 Tab 已删除的幽灵记录
+        if (this.isPendingTombstoned(entry, snap)) {
+          this.dropRunMeta(entry.runId);
+          continue;
+        }
+        return this.resolveEntry(entry, null);
+      }
+    }
     const best = snap.entries
       .filter((e) => e.conversationUid === conversationUid)
       .sort((a, b) => b.version - a.version || b.savedAt - a.savedAt)[0];

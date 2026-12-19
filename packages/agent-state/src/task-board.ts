@@ -111,6 +111,7 @@ export class TaskBoardController {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private refreshInFlight: Promise<void> | null = null;
   private refreshInFlightKey: string | null = null;
+  private refreshInFlightEpoch = -1;
   private refreshEpoch = 0;
   private autoRefreshToken = 0;
   private disposed = false;
@@ -223,8 +224,8 @@ export class TaskBoardController {
 
   /**
    * 绑定或切换当前任务看板所属会话标识：
-   * 切换时仅使在途旧刷新失效并重绑定自动轮询目标会话（不永久销毁 `autoRefreshCtx`），
-   * 避免切会话后新会话出现活跃任务时无法恢复周期轮询。
+   * 切换时清空旧会话任务映射与 `activeCount`、使在途旧刷新失效并重绑定自动轮询目标会话（不永久销毁 `autoRefreshCtx`），
+   * 避免切会话后残留旧任务或新会话出现活跃任务时无法恢复周期轮询。
    */
   bindConversation(conversationUid: string | null): void {
     const nextCid = conversationUid ?? null;
@@ -238,8 +239,16 @@ export class TaskBoardController {
     }
     this.refreshEpoch += 1;
     this.boundConversationUid = nextCid;
+    this.refreshInFlight = null;
+    this.refreshInFlightKey = null;
+    this.refreshInFlightEpoch = -1;
+    this.tasksMap.clear();
+    this.liveOverrides.clear();
+    this.liveTouched.clear();
+    this.liveMissingCount.clear();
     this.clearRefreshTimer();
     this.consecutiveErrors = 0;
+    this.emit();
     if (this.autoRefreshCtx) {
       this.autoRefreshCtx.conversationUid = nextCid ?? undefined;
       this.syncPollingByActiveCount();
@@ -248,28 +257,37 @@ export class TaskBoardController {
 
   /**
    * 同步服务端全量任务列表快照并覆盖本地账本。
+   * 传入 `conversationUid === undefined` 时保留既有 `boundConversationUid`。
    */
   async refresh(client: AgentClient, conversationUid?: string): Promise<void> {
     if (this.disposed) return;
-    const targetCid = conversationUid ?? null;
-    this.boundConversationUid = targetCid;
-    const targetKey = conversationUid ?? "__ALL__";
-    if (this.refreshInFlight && this.refreshInFlightKey === targetKey) {
+    const effectiveCid = conversationUid !== undefined ? conversationUid : this.boundConversationUid;
+    const targetCid = effectiveCid ?? null;
+    if (conversationUid !== undefined && this.boundConversationUid !== targetCid) {
+      this.boundConversationUid = targetCid;
+    }
+    const targetKey = targetCid ?? "__ALL__";
+    if (
+      this.refreshInFlight &&
+      this.refreshInFlightKey === targetKey &&
+      this.refreshInFlightEpoch === this.refreshEpoch
+    ) {
       return this.refreshInFlight;
     }
     const epoch = ++this.refreshEpoch;
     const refreshStartSeq = this.liveSeq;
     this.refreshInFlightKey = targetKey;
+    this.refreshInFlightEpoch = epoch;
     const runPromise = (async () => {
       this.loading = true;
       this.error = null;
       this.emit();
       try {
-        const list = await client.listTasks(conversationUid ? { conversationUid } : undefined);
+        const list = await client.listTasks(targetCid ? { conversationUid: targetCid } : undefined);
         if (this.disposed || epoch !== this.refreshEpoch || this.boundConversationUid !== targetCid) {
           return;
         }
-        this.reconcileServerSnapshot(list, conversationUid, refreshStartSeq);
+        this.reconcileServerSnapshot(list, targetCid ?? undefined, refreshStartSeq);
         this.loading = false;
         this.consecutiveErrors = 0;
         this.emit();
@@ -298,6 +316,7 @@ export class TaskBoardController {
       if (this.refreshInFlight === runPromise) {
         this.refreshInFlight = null;
         this.refreshInFlightKey = null;
+        this.refreshInFlightEpoch = -1;
       }
     }
   }
@@ -508,12 +527,21 @@ export class TaskBoardController {
   }
 
   async cancelTask(client: AgentClient, taskUid: string): Promise<boolean> {
+    if (this.disposed) return false;
     const res = await client.cancelTask(taskUid);
+    if (this.disposed) return res.cancelled;
     if (res.cancelled) {
-      this.liveOverrides.delete(taskUid);
+      const hadOverride = this.liveOverrides.delete(taskUid);
       const prev = this.tasksMap.get(taskUid);
       if (prev) {
-        this.tasksMap.set(taskUid, { ...prev, status: "cancelled" });
+        // 经由 mergeTaskRecord 坚守终态单调保护，防止已 succeeded/failed/expired 任务被倒退改为 cancelled
+        const merged = mergeTaskRecord(prev, { taskUid, status: "cancelled" });
+        this.tasksMap.set(taskUid, merged);
+        if (merged.status !== prev.status || hadOverride) {
+          this.emit();
+          if (this.state.activeCount === 0) this.clearRefreshTimer();
+        }
+      } else if (hadOverride) {
         this.emit();
         if (this.state.activeCount === 0) this.clearRefreshTimer();
       }

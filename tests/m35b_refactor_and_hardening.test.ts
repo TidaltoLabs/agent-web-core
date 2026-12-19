@@ -108,9 +108,13 @@ describe("M35b 重构、协议对齐与韧性加固", () => {
       toolName: "danger_write",
       argumentsHash: "sha256_abc123"
     });
-    // revise/cancel 不透传受信审批放行凭证
-    expect(buildSafeHitlResolution(approvalReq, { action: "cancel" }).payload).toBeUndefined();
-    expect(buildSafeHitlResolution(approvalReq, { action: "revise" }).payload).toBeUndefined();
+    // M37-Fix P0-C: revise/cancel 仅从受信 metadata 注入顶层 toolName，绝不透传 argumentsHash 放行凭证
+    expect(buildSafeHitlResolution(approvalReq, { action: "cancel" }).payload).toEqual({
+      toolName: "danger_write"
+    });
+    expect(buildSafeHitlResolution(approvalReq, { action: "revise" }).payload).toEqual({
+      toolName: "danger_write"
+    });
 
     // TurnController.buildHitlResolution 同步三态保护与防注入剥离（保留受信 approval 凭证）
     const ctrl = new TurnController();

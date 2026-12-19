@@ -13,6 +13,7 @@ export interface FrameBatcher<T = SseEventFrame> {
   push: (frame: T) => void;
   flush: () => void;
   cancel: () => void;
+  hasPending?: () => boolean;
 }
 
 const DEFAULT_BATCHABLE_EVENTS = new Set(["thinking_delta", "content_delta"]);
@@ -103,5 +104,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
     }
   };
 
-  return { push, flush, cancel };
+  const hasPending = () => pending.length > 0;
+
+  return { push, flush, cancel, hasPending };
 }

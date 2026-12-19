@@ -9,88 +9,91 @@ export type JsonRecord = Record<string, unknown>;
 export type { HitlAction, HitlResolution };
 
 export interface StartTurnBaseRequest {
-  message: string;
-  mode?: string;
-  conversationUid?: string;
-  hitlResolution?: HitlResolution;
-  metadata?: JsonRecord;
+  readonly message: string;
+  readonly mode?: string;
+  readonly conversationUid?: string;
+  readonly hitlResolution?: HitlResolution;
+  readonly metadata?: Readonly<JsonRecord>;
 }
 
 export interface StartTurnRequest extends StartTurnBaseRequest {
   /** 允许宿主按业务协议透传额外请求字段 */
-  [key: string]: unknown;
+  readonly [key: string]: unknown;
 }
 
 export interface StartTurnResponse {
-  conversationUid: string;
-  runId: string;
+  readonly conversationUid: string;
+  readonly runId: string;
 }
 
 export interface ActiveRunResponse {
-  activeRunId: string | null;
-  lastSeq?: number;
+  readonly activeRunId: string | null;
+  readonly lastSeq?: number;
 }
 
 export interface ConversationSummary {
-  conversationUid: string;
-  userId: string | number;
-  principal?: string | null;
-  mode: string;
-  title: string;
-  groupName?: string | null;
-  rollingSummary?: string | null;
-  messageCount: number;
-  metadata?: JsonRecord;
-  createdAt?: string | null;
-  updatedAt?: string | null;
+  readonly conversationUid: string;
+  readonly userId: string | number;
+  readonly principal?: string | null;
+  readonly mode: string;
+  readonly title: string;
+  readonly groupName?: string | null;
+  readonly rollingSummary?: string | null;
+  readonly messageCount: number;
+  readonly metadata?: Readonly<JsonRecord>;
+  readonly createdAt?: string | null;
+  readonly updatedAt?: string | null;
 }
 
 export interface CreateConversationRequest {
-  conversationUid?: string;
-  mode?: string;
-  title?: string;
-  groupName?: string;
-  metadata?: JsonRecord;
+  readonly conversationUid?: string;
+  readonly mode?: string;
+  readonly title?: string;
+  readonly groupName?: string;
+  readonly metadata?: Readonly<JsonRecord>;
 }
 
 export interface UpdateConversationRequest {
-  title?: string;
-  groupName?: string;
-  rollingSummary?: string;
-  metadata?: JsonRecord;
+  readonly title?: string;
+  readonly groupName?: string;
+  readonly rollingSummary?: string;
+  readonly metadata?: Readonly<JsonRecord>;
 }
 
 /** 长会话历史详情游标分页查询参数（均可选，向后兼容无参调用）。 */
 export interface ConversationDetailParams {
-  beforeSeq?: number;
-  afterSeq?: number;
-  limit?: number;
-  signal?: AbortSignal;
+  readonly beforeSeq?: number;
+  readonly afterSeq?: number;
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface ConversationDetailResponse {
-  conversation: ConversationSummary;
-  messages: CanonicalMessage[];
-  activeRunId?: string | null;
+  readonly conversation: ConversationSummary;
+  readonly messages: readonly CanonicalMessage[];
+  readonly activeRunId?: string | null;
 }
 
 export interface ModeCapabilityItem {
-  name: string;
-  description?: string;
-  maxSteps?: number;
-  [k: string]: unknown;
+  readonly name: string;
+  readonly description?: string;
+  readonly maxSteps?: number;
+  readonly [k: string]: unknown;
 }
 
 export interface PluginCapabilityItem {
-  name: string;
-  version?: string;
-  [k: string]: unknown;
+  readonly name: string;
+  readonly version?: string;
+  readonly [k: string]: unknown;
 }
 
 export interface CapabilitiesResponse {
-  modes: ModeCapabilityItem[];
-  capabilities?: PluginCapabilityItem[];
-  features?: Record<string, boolean | unknown>;
+  readonly modes: readonly ModeCapabilityItem[];
+  readonly capabilities?: readonly PluginCapabilityItem[];
+  readonly features?: {
+    readonly conversations?: boolean;
+    readonly [k: string]: boolean | unknown;
+  };
 }
 
 export interface AuditListParams {
