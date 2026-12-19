@@ -27,10 +27,10 @@ flowchart LR
 ## 安装
 
 ```bash
-# 推荐一次性安装完整无头 SDK（精确对齐 beta.8）
+# 推荐一次性安装完整无头 SDK（正式版 1.0.0）
 pnpm add @tidaltolabs/agent-protocol@1.0.0 @tidaltolabs/agent-client@1.0.0 @tidaltolabs/agent-state@1.0.0
 
-# 或跟随 npm beta dist-tag
+# 或跟随 npm latest dist-tag
 pnpm add @tidaltolabs/agent-protocol @tidaltolabs/agent-client @tidaltolabs/agent-state
 ```
 

@@ -6,7 +6,7 @@
 
 ## 安装
 
-当前总仓统一预发布基准为 **`1.0.0`**：
+当前总仓正式版基准为 **`1.0.0`**：
 
 ```bash
 pnpm add @tidaltolabs/agent-protocol@1.0.0 @tidaltolabs/agent-client@1.0.0 @tidaltolabs/agent-state@1.0.0
