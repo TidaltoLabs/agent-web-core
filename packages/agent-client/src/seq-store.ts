@@ -101,17 +101,32 @@ const mergeEntry = (a: PersistedEntry, b: PersistedEntry): PersistedEntry => {
   };
 };
 
+/** 安全判断是否为非数组普通键值对象。 */
+const isPlainRecord = (v: unknown): v is Record<string, number> =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/** 仅读取对象自有且为有限数字的键值，防止命中原型链属性（如 toString/constructor/__proto__）。 */
+const getOwnNumber = (src: Record<string, number> | undefined, key: string): number | undefined => {
+  if (!src || !Object.hasOwn(src, key)) return undefined;
+  const val = src[key];
+  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
+};
+
 function pruneTombstones(
   src: Record<string, number> | undefined,
   nowMs: number,
   ttlMs: number
 ): Record<string, number> {
-  if (!src) return {};
+  const out: Record<string, number> = Object.create(null) as Record<string, number>;
+  if (!src) return out;
   const entries = Object.entries(src)
     .filter(([, ts]) => typeof ts === "number" && Number.isFinite(ts) && nowMs - ts <= ttlMs)
     .sort((a, b) => b[1] - a[1])
     .slice(0, MAX_TOMBSTONES);
-  return Object.fromEntries(entries);
+  for (const [k, v] of entries) {
+    out[k] = v;
+  }
+  return out;
 }
 
 function pruneTombstonePair(
@@ -121,11 +136,11 @@ function pruneTombstonePair(
   ttlMs: number
 ): { ts: Record<string, number>; ver: Record<string, number> } {
   const ts = pruneTombstones(srcTs, nowMs, ttlMs);
-  const ver: Record<string, number> = {};
+  const ver: Record<string, number> = Object.create(null) as Record<string, number>;
   if (srcVer) {
     for (const key of Object.keys(ts)) {
-      const v = srcVer[key];
-      if (typeof v === "number" && Number.isFinite(v)) {
+      const v = getOwnNumber(srcVer, key);
+      if (v !== undefined) {
         ver[key] = v;
       }
     }
@@ -294,10 +309,10 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
       const entries = parsed.entries
         .filter((x): x is PersistedEntry => Boolean(x) && typeof x.runId === "string" && typeof x.lastSeq === "number" && typeof x.updatedAt === "number")
         .map((x) => ({ ...x, savedAt: typeof x.savedAt === "number" ? x.savedAt : 0, version: typeof x.version === "number" ? x.version : version }));
-      const tombstones = parsed.tombstones && typeof parsed.tombstones === "object" ? parsed.tombstones : undefined;
-      const convTombstones = parsed.convTombstones && typeof parsed.convTombstones === "object" ? parsed.convTombstones : undefined;
-      const tombstoneVersions = parsed.tombstoneVersions && typeof parsed.tombstoneVersions === "object" ? parsed.tombstoneVersions : undefined;
-      const convTombstoneVersions = parsed.convTombstoneVersions && typeof parsed.convTombstoneVersions === "object" ? parsed.convTombstoneVersions : undefined;
+      const tombstones = isPlainRecord(parsed.tombstones) ? parsed.tombstones : undefined;
+      const convTombstones = isPlainRecord(parsed.convTombstones) ? parsed.convTombstones : undefined;
+      const tombstoneVersions = isPlainRecord(parsed.tombstoneVersions) ? parsed.tombstoneVersions : undefined;
+      const convTombstoneVersions = isPlainRecord(parsed.convTombstoneVersions) ? parsed.convTombstoneVersions : undefined;
       return { version, entries, tombstones, convTombstones, tombstoneVersions, convTombstoneVersions };
     } catch (err) {
       if (err instanceof SyntaxError || (err instanceof Error && err.message === "invalid snapshot")) {
@@ -346,10 +361,10 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     const appliedUpserts: PersistedEntry[] = [];
     for (const raw of upserts) {
       // 防双 Tab 节流删除复活：结合时间戳与单调版本号判定（同毫秒重建且 version 更新时不误杀）
-      const deletedRunAt = tombstones[raw.runId];
-      const deletedRunVer = tombstoneVersions[raw.runId];
-      const deletedConvAt = raw.conversationUid ? convTombstones[raw.conversationUid] : undefined;
-      const deletedConvVer = raw.conversationUid ? convTombstoneVersions[raw.conversationUid] : undefined;
+      const deletedRunAt = getOwnNumber(tombstones, raw.runId);
+      const deletedRunVer = getOwnNumber(tombstoneVersions, raw.runId);
+      const deletedConvAt = raw.conversationUid ? getOwnNumber(convTombstones, raw.conversationUid) : undefined;
+      const deletedConvVer = raw.conversationUid ? getOwnNumber(convTombstoneVersions, raw.conversationUid) : undefined;
       if (
         isEntryTombstoned(raw, deletedRunAt, deletedRunVer) ||
         isEntryTombstoned(raw, deletedConvAt, deletedConvVer)
@@ -437,10 +452,10 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
   }
 
   private isPendingTombstoned(entry: PersistedEntry, snap: PersistedStateSnapshot): boolean {
-    const deletedRunAt = snap.tombstones?.[entry.runId];
-    const deletedRunVer = snap.tombstoneVersions?.[entry.runId];
-    const deletedConvAt = entry.conversationUid ? snap.convTombstones?.[entry.conversationUid] : undefined;
-    const deletedConvVer = entry.conversationUid ? snap.convTombstoneVersions?.[entry.conversationUid] : undefined;
+    const deletedRunAt = getOwnNumber(snap.tombstones, entry.runId);
+    const deletedRunVer = getOwnNumber(snap.tombstoneVersions, entry.runId);
+    const deletedConvAt = entry.conversationUid ? getOwnNumber(snap.convTombstones, entry.conversationUid) : undefined;
+    const deletedConvVer = entry.conversationUid ? getOwnNumber(snap.convTombstoneVersions, entry.conversationUid) : undefined;
     return (
       isEntryTombstoned(entry, deletedRunAt, deletedRunVer) ||
       isEntryTombstoned(entry, deletedConvAt, deletedConvVer)
