@@ -251,7 +251,7 @@ describe("M16 (1.0.0-beta.7) hitl-form 与 groupSubagentAuditSteps 验证", () =
     };
     expect(getHitlRevisionMeta(edgeReq)).toEqual({
       roundNum: 1,
-      maxRevisions: 2,
+      maxRevisions: 3,
       revisionsExhausted: false,
       draftId: null
     });

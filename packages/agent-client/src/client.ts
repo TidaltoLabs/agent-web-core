@@ -182,6 +182,10 @@ export interface AgentClientOptions {
   seqStore?: SeqCheckpointStore;
   maxRetries?: number;
   initialBackoffMs?: number;
+  /** 重连指数退避上限毫秒数（默认 30_000）。 */
+  maxBackoffMs?: number;
+  /** 是否启用 Equal jitter 退避抖动防惊群（默认 true）。 */
+  jitter?: boolean;
 }
 
 const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
@@ -201,6 +205,19 @@ const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
 };
 
 const TERMINAL_EVENT_SET = new Set(["done", "error"]);
+
+/**
+ * 文件内私有包裹异常：精确区分用户 onFrame 回调抛错与底层 SSE 网络中断，避免误触发自动重连。
+ */
+class UserCallbackError extends Error {
+  public readonly originalError: unknown;
+
+  constructor(originalError: unknown) {
+    super("用户回调执行异常");
+    this.name = "UserCallbackError";
+    this.originalError = originalError;
+  }
+}
 
 function buildQueryString(params?: Record<string, string | number | undefined | null>): string {
   if (!params) return "";
@@ -310,6 +327,9 @@ export class AgentClient {
   public readonly seqStore: SeqCheckpointStore;
   private readonly maxRetries: number;
   private readonly initialBackoffMs: number;
+  private readonly maxBackoffMs: number;
+  private readonly jitter: boolean;
+  private refreshEpoch = 0;
   private refreshPromise: Promise<void> | null = null;
 
   constructor(options: AgentClientOptions = {}) {
@@ -324,8 +344,38 @@ export class AgentClient {
     this.unwrapResponse = options.unwrapResponse;
     this.endpoints = { ...DEFAULT_ENDPOINTS, ...(options.endpoints ?? {}) };
     this.seqStore = options.seqStore ?? new MemorySeqCheckpointStore();
-    this.maxRetries = options.maxRetries ?? 3;
-    this.initialBackoffMs = options.initialBackoffMs ?? 100;
+    this.maxRetries =
+      typeof options.maxRetries === "number" && Number.isFinite(options.maxRetries)
+        ? Math.max(0, Math.floor(options.maxRetries))
+        : 3;
+    this.initialBackoffMs =
+      typeof options.initialBackoffMs === "number" && Number.isFinite(options.initialBackoffMs)
+        ? Math.max(0, options.initialBackoffMs)
+        : 100;
+    this.maxBackoffMs =
+      typeof options.maxBackoffMs === "number" && Number.isFinite(options.maxBackoffMs)
+        ? Math.max(0, options.maxBackoffMs)
+        : 30_000;
+    this.jitter = options.jitter ?? true;
+  }
+
+  /**
+   * 计算第 `attempt` 次重连的退避延迟毫秒数（带上限截断、非有限值保护与可选 Equal jitter `[0.5*exp, exp]`）。
+   */
+  private computeBackoffMs(attempt: number): number {
+    const base = this.initialBackoffMs;
+    if (base <= 0) {
+      return 0;
+    }
+    const safeAttempt = Number.isFinite(attempt) ? Math.max(1, Math.floor(attempt)) : 1;
+    const exp = Math.min(this.maxBackoffMs, base * 2 ** (safeAttempt - 1));
+    if (!Number.isFinite(exp) || exp <= 0) {
+      return 0;
+    }
+    if (!this.jitter) {
+      return exp;
+    }
+    return exp * (0.5 + Math.random() * 0.5);
   }
 
   private resolveFetch(): typeof fetch {
@@ -348,18 +398,24 @@ export class AgentClient {
   }
 
   /**
-   * 并发 401 刷新 single-flight 去重，避免同一时刻多个请求触发多次刷新令牌。
+   * 并发 401 刷新 single-flight 去重并结合 `refreshEpoch` 防止陈旧请求触发二次刷新。
+   * 同步抛错与异步 reject 均不会递增 `refreshEpoch`，允许后续请求重试刷新。
    */
-  private async runUnauthorizedRefresh(): Promise<void> {
-    if (!this.onUnauthorized) {
+  private async runUnauthorizedRefresh(seenEpoch: number): Promise<void> {
+    if (!this.onUnauthorized || this.refreshEpoch > seenEpoch) {
       return;
     }
     if (!this.refreshPromise) {
-      const pending = Promise.resolve(this.onUnauthorized()).finally(() => {
-        if (this.refreshPromise === pending) {
-          this.refreshPromise = null;
-        }
-      });
+      const pending = Promise.resolve()
+        .then(() => this.onUnauthorized!())
+        .then(() => {
+          this.refreshEpoch += 1;
+        })
+        .finally(() => {
+          if (this.refreshPromise === pending) {
+            this.refreshPromise = null;
+          }
+        });
       this.refreshPromise = pending;
     }
     await this.refreshPromise;
@@ -373,20 +429,7 @@ export class AgentClient {
     const url = this.buildUrl(pathname);
     const mergedCredentials = init.credentials ?? this.credentials;
     const makeHeaders = async (): Promise<Record<string, string>> => {
-      const extra: Record<string, string> = { ...defaultHeaders };
-      if (init.headers) {
-        if (init.headers instanceof Headers) {
-          init.headers.forEach((val, key) => {
-            extra[key] = val;
-          });
-        } else if (Array.isArray(init.headers)) {
-          for (const [key, val] of init.headers) {
-            extra[key] = val;
-          }
-        } else {
-          Object.assign(extra, init.headers);
-        }
-      }
+      const extra = mergeHeadersCaseInsensitive(defaultHeaders, init.headers);
       return this.resolveHeaders(extra);
     };
 
@@ -395,6 +438,8 @@ export class AgentClient {
       ...(mergedCredentials !== undefined ? { credentials: mergedCredentials } : {})
     };
 
+    // 在获取请求头之前采样 refreshEpoch，确保并发延迟返回的旧 401 不会触发重复刷新
+    const requestEpoch = this.refreshEpoch;
     let resp = await this.resolveFetch()(url, {
       ...reqBase,
       headers: await makeHeaders()
@@ -407,7 +452,20 @@ export class AgentClient {
         abortErr.name = "AbortError";
         throw abortErr;
       }
-      await this.runUnauthorizedRefresh();
+      try {
+        await this.runUnauthorizedRefresh(requestEpoch);
+      } catch (err) {
+        // 将刷新失败统一包装为不可重试 AgentClientError，避免 streamRun 误重试 maxRetries 次
+        throw new AgentClientError(
+          "UNAUTHORIZED_REFRESH_FAILED",
+          `令牌刷新失败: ${err instanceof Error ? err.message : String(err)}`,
+          {
+            status: 401,
+            retryable: false,
+            cause: err
+          }
+        );
+      }
       if (init.signal?.aborted) {
         const abortErr = new Error("请求在令牌刷新期间已中止");
         abortErr.name = "AbortError";
@@ -421,9 +479,11 @@ export class AgentClient {
     return resp;
   }
 
-  private async requestJson<T>(pathname: string, init: RequestInit = {}): Promise<T> {
-    const defaultHeaders: Record<string, string> =
-      init.body !== undefined ? { "Content-Type": "application/json" } : {};
+  private async sendAuthedRequest(
+    pathname: string,
+    init: RequestInit = {},
+    defaultHeaders: Record<string, string> = {}
+  ): Promise<Response> {
     const resp = await this.fetchWithAuthRetry(pathname, init, defaultHeaders);
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
@@ -433,8 +493,61 @@ export class AgentClient {
         retryable: parsed.retryable
       });
     }
-    const raw = (await resp.json()) as unknown;
+    return resp;
+  }
+
+  /**
+   * 发起通用受鉴权 HTTP 请求（自动附加 `getHeaders`、`credentials` 与 401 single-flight 刷新重放）。
+   */
+  async request(pathname: string, init: RequestInit = {}): Promise<Response> {
+    return this.sendAuthedRequest(pathname, init);
+  }
+
+  /**
+   * 发起通用受鉴权 JSON 请求；对 HTTP 204/205 或空响应体直接返回 `undefined` 且不触发 `unwrapResponse`。
+   */
+  async requestJson<T>(pathname: string, init: RequestInit = {}): Promise<T> {
+    const isNonJsonBody =
+      init.body === null ||
+      (typeof FormData !== "undefined" && init.body instanceof FormData) ||
+      (typeof Blob !== "undefined" && init.body instanceof Blob) ||
+      (typeof ArrayBuffer !== "undefined" &&
+        (init.body instanceof ArrayBuffer || ArrayBuffer.isView(init.body))) ||
+      (typeof URLSearchParams !== "undefined" && init.body instanceof URLSearchParams) ||
+      (typeof ReadableStream !== "undefined" && init.body instanceof ReadableStream);
+    const defaultHeaders: Record<string, string> =
+      init.body !== undefined && !isNonJsonBody ? { "Content-Type": "application/json" } : {};
+    const resp = await this.sendAuthedRequest(pathname, init, defaultHeaders);
+    if (resp.status === 204 || resp.status === 205) {
+      return undefined as T;
+    }
+    const text = await resp.text();
+    if (text.trim() === "") {
+      return undefined as T;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (err) {
+      throw new AgentClientError(
+        "INVALID_JSON_RESPONSE",
+        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        {
+          status: resp.status,
+          retryable: false,
+          cause: err
+        }
+      );
+    }
     return this.unwrapResponse ? this.unwrapResponse<T>(raw, resp) : (raw as T);
+  }
+
+  /**
+   * 发起通用受鉴权二进制下载请求并返回 `Blob`。
+   */
+  async requestBlob(pathname: string, init: RequestInit = {}): Promise<Blob> {
+    const resp = await this.sendAuthedRequest(pathname, init);
+    return resp.blob();
   }
 
   /**
@@ -570,12 +683,14 @@ export class AgentClient {
   }
 
   /**
-   * 删除指定会话。
+   * 删除指定会话（兼容后端返回 HTTP 204 空体时回退 `{ deleted: true }`）。
    */
   async deleteConversation(conversationUid: string): Promise<{ deleted: boolean }> {
-    return this.requestJson<{ deleted: boolean }>(this.endpoints.conversationDetail(conversationUid), {
-      method: "DELETE"
-    });
+    const res = await this.requestJson<{ deleted: boolean } | undefined>(
+      this.endpoints.conversationDetail(conversationUid),
+      { method: "DELETE" }
+    );
+    return res ?? { deleted: true };
   }
 
   /**
@@ -654,19 +769,40 @@ export class AgentClient {
           break;
         }
         const frame = nextRes.value;
-        if (frame.event === "run_started") {
-          const rs = frame.payload as RunStartedPayload;
-          if (rs.runId) {
-            state.runId = rs.runId;
-          }
-          if (rs.conversationUid) {
-            state.conversationUid = rs.conversationUid;
-          }
-        }
+        // 幂等去重提前到 run_started 改写之前，确保重复旧帧不污染游标与会话标识
         if (frame.seq <= state.cursor && state.cursor > 0) {
           continue;
         }
+        let nextRunId = state.runId;
+        let nextConvUid = state.conversationUid;
+        if (frame.event === "run_started") {
+          const rs = frame.payload as RunStartedPayload;
+          if (rs.runId) {
+            nextRunId = rs.runId;
+          }
+          if (rs.conversationUid) {
+            nextConvUid = rs.conversationUid;
+          }
+        }
+        // 使用私有 UserCallbackError 包裹用户回调，防止回调抛错污染游标或被误判为网络断流重连
+        if (options.onFrame) {
+          try {
+            options.onFrame(frame);
+          } catch (err) {
+            throw new UserCallbackError(err);
+          }
+        }
+        // 仅在 onFrame 成功返回后推进游标与状态，并更新断点存储
+        state.runId = nextRunId;
+        state.conversationUid = nextConvUid;
         state.cursor = frame.seq;
+        if (TERMINAL_EVENT_SET.has(frame.event)) {
+          sawTerminal = true;
+          if (state.runId) {
+            this.seqStore.clearRunCheckpoint(state.runId);
+          }
+          return state.cursor;
+        }
         if (state.runId) {
           this.seqStore.saveRunCheckpoint({
             conversationUid: state.conversationUid,
@@ -675,18 +811,13 @@ export class AgentClient {
             updatedAt: Date.now()
           });
         }
-        // 用户回调在读流 try/catch 之外执行，避免业务代码异常被误判为网络断流触发自动重连
-        options.onFrame?.(frame);
-        if (TERMINAL_EVENT_SET.has(frame.event)) {
-          sawTerminal = true;
-          if (state.runId) {
-            this.seqStore.clearRunCheckpoint(state.runId);
-          }
-          return state.cursor;
-        }
       }
     } finally {
       await iter.return?.().catch(() => undefined);
+      // 非终态退出路径（断流、abort、异常退出或循环结束）统一冲刷节流缓冲
+      if (!sawTerminal) {
+        this.seqStore.flush?.();
+      }
     }
 
     if (options.signal?.aborted || sawTerminal) {
@@ -726,6 +857,9 @@ export class AgentClient {
     try {
       return await this.consumeSseResponse(resp, state, options);
     } catch (err) {
+      if (err instanceof UserCallbackError) {
+        throw err.originalError;
+      }
       if (
         this.maxRetries > 0 &&
         options.autoResumeOnDisconnect &&
@@ -738,6 +872,10 @@ export class AgentClient {
           afterSeq: state.cursor,
           reason: err.message
         });
+        await sleepWithSignal(this.computeBackoffMs(1), options.signal);
+        if (options.signal?.aborted) {
+          return state.cursor;
+        }
         return this._streamRunInternal(
           state.runId,
           {
@@ -798,6 +936,9 @@ export class AgentClient {
         );
         return await this.consumeSseResponse(resp, state, options);
       } catch (err) {
+        if (err instanceof UserCallbackError) {
+          throw err.originalError;
+        }
         if (options.signal?.aborted) {
           return state.cursor;
         }
@@ -822,7 +963,7 @@ export class AgentClient {
         }
         const reason = err instanceof Error ? err.message : String(err);
         options.onReconnect?.({ attempt, afterSeq: state.cursor, reason });
-        const delayMs = this.initialBackoffMs * 2 ** (attempt - 1);
+        const delayMs = this.computeBackoffMs(attempt);
         await sleepWithSignal(delayMs, options.signal);
       }
     }
@@ -882,7 +1023,9 @@ export class AgentClient {
   }
 
   /**
-   * 拼接带鉴权下载入口的产物代理 URL。
+   * 拼接产物下载 URL。
+   * 注意：该方法仅做路径拼接，不会携带 `getHeaders` 返回的自定义请求头（如 `Authorization`）；
+   * 若接口依赖请求头鉴权或需要 401 自动刷新重试，请改用 `downloadArtifact()`。
    */
   getArtifactUrl(artifactUid: string): string {
     return this.buildUrl(this.endpoints.artifact(artifactUid));
@@ -892,18 +1035,9 @@ export class AgentClient {
    * 携带自定义鉴权头并自动处理 401 刷新重试地流式下载异步任务产物响应。
    */
   async downloadArtifact(artifactUid: string, init: RequestInit = {}): Promise<Response> {
-    const resp = await this.fetchWithAuthRetry(this.endpoints.artifact(artifactUid), {
+    return this.request(this.endpoints.artifact(artifactUid), {
       method: "GET",
       ...init
     });
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(text, resp.status, resp.headers.get("x-error-code"));
-      throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
-        status: resp.status,
-        retryable: parsed.retryable
-      });
-    }
-    return resp;
   }
 }

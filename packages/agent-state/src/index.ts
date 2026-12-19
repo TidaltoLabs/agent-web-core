@@ -53,6 +53,7 @@ export {
   type CustomArtifactView,
   type DeliverableDedupeResult,
   type EvidenceTableView,
+  type HydrateTurnStateOptions,
   type StepCardView,
   type StepRetryView,
   type SubagentStepView,

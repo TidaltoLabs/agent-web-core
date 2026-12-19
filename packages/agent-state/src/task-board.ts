@@ -34,6 +34,8 @@ export type TaskCompletedCallback = (task: AsyncTaskRecord) => void;
 export interface TaskBoardControllerOptions {
   pageSize?: number;
   onTaskCompleted?: TaskCompletedCallback;
+  /** SSE 实时任务持续未出现在服务端列表中的容忍刷新次数（默认 1，超过后彻底淘汰防幽灵任务）。 */
+  ghostGraceRefreshes?: number;
 }
 
 /** 仍处于活跃推进态、需要保持轮询的任务状态集合。 */
@@ -108,6 +110,9 @@ export class TaskBoardController {
   private readonly liveOverrides = new Map<string, Partial<AsyncTaskRecord>>();
   /** 记录实时 SSE 触达任务的逻辑序号，防 refresh 在途竞态与跨会话串台 */
   private readonly liveTouched = new Map<string, number>();
+  /** 记录 SSE 实时任务连续未在服务端快照出现的刷新次数，用于幽灵任务回收 */
+  private readonly liveMissingCount = new Map<string, number>();
+  private readonly ghostGraceRefreshes: number;
   private liveSeq = 0;
   private filter: TaskBoardFilter = {};
   private page = 1;
@@ -121,6 +126,8 @@ export class TaskBoardController {
   private refreshInFlight: Promise<void> | null = null;
   private refreshInFlightKey: string | null = null;
   private refreshEpoch = 0;
+  private autoRefreshToken = 0;
+  private disposed = false;
   private consecutiveErrors = 0;
   private boundConversationUid: string | null = null;
   private autoRefreshCtx: {
@@ -128,9 +135,15 @@ export class TaskBoardController {
     conversationUid?: string;
     intervalMs: number;
     maxConsecutiveErrors: number;
+    token: number;
   } | null = null;
 
   constructor(options: TaskBoardControllerOptions = {}) {
+    const rawGrace = options.ghostGraceRefreshes;
+    this.ghostGraceRefreshes =
+      typeof rawGrace === "number" && Number.isFinite(rawGrace)
+        ? Math.max(0, Math.floor(rawGrace))
+        : 1;
     if (options.pageSize !== undefined) {
       this.pageSize = Math.max(1, options.pageSize);
     }
@@ -249,6 +262,12 @@ export class TaskBoardController {
    */
   bindConversation(conversationUid: string | null): void {
     const nextCid = conversationUid ?? null;
+    if (nextCid !== this.boundConversationUid) {
+      this.refreshEpoch += 1;
+      this.stopAutoRefresh();
+      this.boundConversationUid = nextCid;
+      return;
+    }
     if (this.autoRefreshCtx && (this.autoRefreshCtx.conversationUid ?? null) !== nextCid) {
       this.stopAutoRefresh();
     }
@@ -259,7 +278,11 @@ export class TaskBoardController {
    * 同步服务端全量任务列表快照并覆盖本地账本。
    */
   async refresh(client: AgentClient, conversationUid?: string): Promise<void> {
-    this.boundConversationUid = conversationUid ?? null;
+    if (this.disposed) {
+      return;
+    }
+    const targetCid = conversationUid ?? null;
+    this.boundConversationUid = targetCid;
     const targetKey = conversationUid ?? "__ALL__";
     if (this.refreshInFlight && this.refreshInFlightKey === targetKey) {
       return this.refreshInFlight;
@@ -273,7 +296,7 @@ export class TaskBoardController {
       this.emit();
       try {
         const list = await client.listTasks(conversationUid ? { conversationUid } : undefined);
-        if (epoch !== this.refreshEpoch) {
+        if (this.disposed || epoch !== this.refreshEpoch || this.boundConversationUid !== targetCid) {
           return;
         }
         const prevSnapshot = new Map(this.tasksMap);
@@ -281,6 +304,7 @@ export class TaskBoardController {
         this.tasksMap.clear();
         for (const item of list) {
           serverUids.add(item.taskUid);
+          this.liveMissingCount.delete(item.taskUid);
           const prev = prevSnapshot.get(item.taskUid);
           const touchedBeforeCheck = this.liveTouched.get(item.taskUid);
           const merged =
@@ -302,7 +326,7 @@ export class TaskBoardController {
             this.notifyIfNewlySucceeded(prev, merged);
           }
         }
-        // 保留尚未进入服务端快照的近期 SSE 实时任务，并按 conversationUid 隔离防止跨会话串台
+        // 保留 refresh 在途期间新到达的 SSE 任务，对持续缺失超过容忍次数的幽灵任务或跨会话任务彻底淘汰
         for (const [uid, touchedSeq] of Array.from(this.liveTouched.entries())) {
           if (serverUids.has(uid)) {
             continue;
@@ -310,15 +334,30 @@ export class TaskBoardController {
           const liveRec = prevSnapshot.get(uid);
           if (!liveRec) {
             this.liveTouched.delete(uid);
+            this.liveMissingCount.delete(uid);
             continue;
           }
           const sameConversation =
             !conversationUid || !liveRec.conversationUid || liveRec.conversationUid === conversationUid;
-          if (sameConversation) {
-            this.tasksMap.set(uid, liveRec);
-          }
-          if (touchedSeq <= refreshStartSeq && TERMINAL_TASK_STATUSES.has(liveRec.status)) {
+          if (!sameConversation) {
             this.liveTouched.delete(uid);
+            this.liveMissingCount.delete(uid);
+            this.liveOverrides.delete(uid);
+            continue;
+          }
+          if (touchedSeq > refreshStartSeq) {
+            this.liveMissingCount.delete(uid);
+            this.tasksMap.set(uid, liveRec);
+            continue;
+          }
+          const nextMiss = (this.liveMissingCount.get(uid) ?? 0) + 1;
+          if (nextMiss <= this.ghostGraceRefreshes) {
+            this.liveMissingCount.set(uid, nextMiss);
+            this.tasksMap.set(uid, liveRec);
+          } else {
+            this.liveTouched.delete(uid);
+            this.liveMissingCount.delete(uid);
+            this.liveOverrides.delete(uid);
           }
         }
         // 同步清理已不存在于账本中的过期覆盖项
@@ -330,8 +369,11 @@ export class TaskBoardController {
         this.loading = false;
         this.consecutiveErrors = 0;
         this.emit();
+        if (this.state.activeCount === 0) {
+          this.clearRefreshTimer();
+        }
       } catch (err) {
-        if (epoch !== this.refreshEpoch) {
+        if (this.disposed || epoch !== this.refreshEpoch || this.boundConversationUid !== targetCid) {
           return;
         }
         this.loading = false;
@@ -362,6 +404,9 @@ export class TaskBoardController {
    * 消费来自对话流中的 async_task_created / async_task_updated 事件帧并增量更新任务看板。
    */
   applyFrame(frame: SseEventFrame, fallbackConversationUid?: string): void {
+    if (this.disposed) {
+      return;
+    }
     if (frame.event === "async_task_created") {
       const p = frame.payload as AsyncTaskCreatedPayload & { conversationUid?: string | null };
       const targetConv = p.conversationUid ?? fallbackConversationUid;
@@ -379,6 +424,7 @@ export class TaskBoardController {
       });
       this.tasksMap.set(p.taskUid, merged);
       this.liveTouched.set(p.taskUid, ++this.liveSeq);
+      this.liveMissingCount.delete(p.taskUid);
       if (TERMINAL_TASK_STATUSES.has(merged.status)) {
         this.liveOverrides.delete(p.taskUid);
       }
@@ -406,6 +452,7 @@ export class TaskBoardController {
       });
       this.tasksMap.set(p.taskUid, merged);
       this.liveTouched.set(p.taskUid, ++this.liveSeq);
+      this.liveMissingCount.delete(p.taskUid);
       if (TERMINAL_TASK_STATUSES.has(merged.status)) {
         this.liveOverrides.delete(p.taskUid);
       }
@@ -428,6 +475,7 @@ export class TaskBoardController {
 
   private ensureAutoRefreshTimer(): void {
     if (
+      this.disposed ||
       !this.autoRefreshCtx ||
       this.refreshTimer !== null ||
       this.state.activeCount === 0 ||
@@ -435,10 +483,17 @@ export class TaskBoardController {
     ) {
       return;
     }
-    const { client, conversationUid, intervalMs } = this.autoRefreshCtx;
+    const { client, conversationUid, intervalMs, token } = this.autoRefreshCtx;
     this.refreshTimer = setInterval(() => {
+      if (this.disposed || token !== this.autoRefreshToken) {
+        this.clearRefreshTimer();
+        return;
+      }
       void this.refresh(client, conversationUid)
         .then(() => {
+          if (this.disposed || token !== this.autoRefreshToken) {
+            return;
+          }
           if (this.state.activeCount === 0) {
             this.clearRefreshTimer();
           }
@@ -449,27 +504,38 @@ export class TaskBoardController {
 
   /**
    * 注册任务看板周期自动轮询：存在进行中任务时按间隔拉取，归零后自动暂停并等待新任务重新唤醒。
+   * 通过单调递增 `autoRefreshToken` 实现代际隔离，旧 stop() 回调不会误停新启动的轮询。
    */
   startAutoRefresh(
     client: AgentClient,
     options: { conversationUid?: string; intervalMs?: number; maxConsecutiveErrors?: number } = {}
   ): () => void {
+    if (this.disposed) {
+      return () => undefined;
+    }
     this.clearRefreshTimer();
+    const token = ++this.autoRefreshToken;
     this.consecutiveErrors = 0;
     this.boundConversationUid = options.conversationUid ?? null;
     this.autoRefreshCtx = {
       client,
       conversationUid: options.conversationUid,
       intervalMs: Math.max(200, options.intervalMs ?? 2000),
-      maxConsecutiveErrors: Math.max(1, options.maxConsecutiveErrors ?? 3)
+      maxConsecutiveErrors: Math.max(1, options.maxConsecutiveErrors ?? 3),
+      token
     };
     void this.refresh(client, options.conversationUid)
-      .then(() => {
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.disposed || token !== this.autoRefreshToken) {
+          return;
+        }
         this.ensureAutoRefreshTimer();
-      })
-      .catch(() => undefined);
+      });
     return () => {
-      this.stopAutoRefresh();
+      if (token === this.autoRefreshToken) {
+        this.stopAutoRefresh();
+      }
     };
   }
 
@@ -477,8 +543,22 @@ export class TaskBoardController {
    * 彻底停止自动轮询并清除上下文配置（建议在页面或组件卸载时调用）。
    */
   stopAutoRefresh(): void {
+    this.autoRefreshToken += 1;
     this.clearRefreshTimer();
     this.autoRefreshCtx = null;
+  }
+
+  /**
+   * 彻底销毁控制器：停止自动轮询、使在途刷新失效并清理全部监听回调。
+   */
+  dispose(): void {
+    this.disposed = true;
+    this.autoRefreshToken += 1;
+    this.refreshEpoch += 1;
+    this.clearRefreshTimer();
+    this.autoRefreshCtx = null;
+    this.listeners.clear();
+    this.completedCallbacks.clear();
   }
 
   /**

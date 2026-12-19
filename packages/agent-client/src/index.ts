@@ -12,6 +12,7 @@ export {
   type HitlResolution,
   type ModeCapabilityItem,
   type PluginCapabilityItem,
+  type StartTurnBaseRequest,
   type StartTurnRequest,
   type StartTurnResponse,
   type StreamReconnectEvent,
@@ -22,7 +23,10 @@ export { AgentClientError, SseStreamInterruptedError } from "./errors.js";
 export {
   MemorySeqCheckpointStore,
   SessionStorageSeqStore,
+  type MemorySeqStoreOptions,
   type RunCheckpoint,
-  type SeqCheckpointStore
+  type SeqCheckpointStore,
+  type SessionStorageSeqStoreOptions,
+  type StorageLike
 } from "./seq-store.js";
 export { drainSseBuffer, parseRawSseFrame, readSseStream, type RawSseFrame } from "./sse-reader.js";

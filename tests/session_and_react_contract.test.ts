@@ -184,12 +184,10 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
           columns: ["A"],
           rows: [[1]],
           totalRows: 1,
-          scopeCode: "org.a",
-          scopeName: "空间A"
+          metadata: { scopeCode: "org.a", scopeName: "空间A" }
         }
       ],
       citations: [{ label: "源" }],
-      sqlTrace: { datasource: "sr" },
       evidenceMeta: { k: "v" },
       contextCompacted: { beforeTokens: 500, afterTokens: 200, keptMessages: 2 },
       pendingHitl: st.pendingHitl,
@@ -204,7 +202,7 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     expect(hydrated.thinking.collapsed).toBe(true);
     expect(hydrated.customArtifacts[0]?.title).toBe("更新画布");
     expect(hydrated.chartsById["ch1"]?.title).toBe("柱图");
-    expect(hydrated.evidenceTables[0]?.scopeCode).toBe("org.a");
+    expect(hydrated.evidenceTables[0]?.metadata).toEqual({ scopeCode: "org.a", scopeName: "空间A" });
     expect(hydrated.steps[0]?.retries).toHaveLength(1);
     expect(hydrated.steps[0]?.subagentSteps).toHaveLength(1);
     expect(hydrated.contextCompacted?.afterTokens).toBe(200);

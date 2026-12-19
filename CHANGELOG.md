@@ -2,6 +2,42 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [Unreleased]
+
+### 破坏性变更
+- **`@tidaltolabs/agent-state` 对齐 M29a 协议精简与 D35 语义**：
+  - `EvidenceTableView` 移除 `scopeCode`、`scopeName`、`exportTicket`，新增 `metadata?: Record<string, unknown>`；
+  - `TurnViewState` 与 `dehydrateTurnState` 移除 `sqlTrace`；
+  - `done` 帧 `finishReason: "circuit_breaker"` 归约语义改为 `status: "error"`、`phase: "failed"`，并将 `running` 主/子步骤收敛为 `"error"`。
+- **`@tidaltolabs/agent-state` HITL 默认修订上限对齐后端**：`getHitlRevisionMeta` 的 `maxRevisions` 缺省值由 `2` 调整为 `3`，且 `maxRevisions === 0` 时判定 `revisionsExhausted: true`。
+
+### 新增
+- **`@tidaltolabs/agent-client`**：
+  - `AgentClientOptions` 新增 `maxBackoffMs`（默认 `30_000`）与 `jitter`（默认 `true`，Equal jitter `[0.5*exp, exp]`）；
+  - 公开通用受鉴权方法 `request()`、`requestJson<T>()`（兼容 HTTP `204`/`205` 与空体直接返回 `undefined`，JSON 解析失败抛出 `INVALID_JSON_RESPONSE`）与 `requestBlob()`；
+  - `SeqCheckpointStore` 扩展可选 `flush()` / `dispose()`，导出 `StorageLike`、`MemorySeqStoreOptions`、`SessionStorageSeqStoreOptions`；`MemorySeqCheckpointStore` 与 `SessionStorageSeqStore` 支持容量淘汰、内部 `_savedAt` TTL、Leading+Trailing 按 `runId` 节流、同会话旧 `runId` 孤儿清理及 `${prefix}__index__` 索引。
+- **`@tidaltolabs/agent-state`**：
+  - `turn-reducer.ts` 拆分为 `turn-types.ts`、`turn-clone.ts`（Vue 3 `Proxy` 安全深拷贝，防循环引用与 `__proto__` 污染）、`turn-snapshot.ts` 与 `turn-reducer.ts`（保持原导入路径 100% 兼容）；
+  - `hydrateTurnState` 与 `TurnController.hydrate` 新增可选 `HydrateTurnStateOptions | number` 参数，按显式值 > `snapshot.lastSeq` > `snapshot.telemetry?.lastSeq` > `0` 保留真实 `lastSeq`；
+  - `TaskBoardController` 新增 `ghostGraceRefreshes`（默认 `1`）与 `dispose()`；
+  - `ConversationSessionController` 新增 `deleteConversation()` 与 `resumeIfActive()`。
+
+### 修复
+- **`@tidaltolabs/agent-client`**：
+  - **P0-8**：以私有 `UserCallbackError` 隔离 `onFrame` 异常（原样抛出且绝不触发重连），幂等去重提前至 `run_started` 改写之前，仅在 `onFrame` 成功后推进游标与写入检查点，非终态退出统一调用 `seqStore.flush?.()`；
+  - `streamDirect` 切换 `streamRun` 前补齐首次重连退避等待与 `signal.aborted` 复查；
+  - 401 Single-Flight 引入 `refreshEpoch` 防止陈旧并发请求二次刷新，并用 `Promise.resolve().then(...)` 捕获同步抛错且失败不递增 `refreshEpoch`，刷新失败统一包装为不可重试的 `UNAUTHORIZED_REFRESH_FAILED`（`status: 401`）；
+  - `SessionStorageSeqStore` 对 `QuotaExceededError` 逐批淘汰旧条目重试，彻底写满时保留内存镜像且不永久置 `storageUnavailable = true`；
+  - `sse-reader` 正确处理跨 chunk 孤立末尾 `\r`、纯 `\r` 行尾及预中止 `await reader.cancel()`；
+  - `deleteConversation` 兼容 HTTP 204 回退 `{ deleted: true }`；`downloadArtifact` 复用 `request()`；修正 `getArtifactUrl` JSDoc 明确不携带自定义请求头。
+- **`@tidaltolabs/agent-state`**：
+  - 并发子代理步骤按 `(subagentId, stepId)` 联合键匹配；`error` 终态与 `TurnController.markCancelled` 统一清理悬空占位符、更新占位符列表并自动折叠思考（`markCancelled` 同时将 running 主/子步骤置 `ok: false`）；`custom_artifact` `merge`/`append` 使用自有属性安全赋值防 `__proto__` 原型污染；归约与水合/脱水全链路深拷贝易变嵌套字段；
+  - `TaskBoardController` 回收持续缺失幽灵任务与跨会话任务，刷新归零即停表，`startAutoRefresh` 引入 `autoRefreshToken` 代际隔离与 `disposed` 守卫；
+  - `hitl-form` 修复 `isHitlTurnResolved` 正则 `/g`/`/y` `lastIndex` 污染、`createInitialHitlFormValues` 显式 `null` 回落默认值并保留假值，补齐 `select`/`multiselect` 与公历/闰年 `date` 校验；
+  - `frame-batcher` 新增 `hasEmittedLeading` 消除单帧/慢速流空转 RAF；
+  - `ConversationSessionController` 新增 `syncingTurnController` 消除双广播、`selectConversation` 同步历史最后助手轮次且有 `activeRunId` 时直接调用 `streamRun`、`resumeIfActive` 非热续流默认强制冷重置 `afterSeq=0`（显式 `afterSeq > 0` 跳过重置）、`loadConversations` 独立 `listEpoch` 不打断在途流、覆盖全部会话生命周期自动 `taskBoard.bindConversation`、`cancelActiveRun` 先冲刷批处理器再读 `runId` 并捕获远端取消异常、`handleIncomingFrame` 顺序收敛且 `batcher` 回调加 `disposed` 守卫（失败路径即时取消待刷批次）；
+  - `packages/agent-state/package.json` 的 `prepare` 脚本移除跨目录耦合。
+
 ## [1.0.0] - 2026-12-19
 
 - **正式版 GA 发布**：`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 基于 `v1.0.0-rc.3` 正式升版至 `1.0.0`（npm `latest: 1.0.0`），内部依赖统一对齐 `^1.0.0` 与 `"sideEffects": false`。

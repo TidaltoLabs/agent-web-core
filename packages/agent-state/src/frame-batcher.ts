@@ -48,6 +48,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
 
   let pending: T[] = [];
   let cancelScheduled: (() => void) | null = null;
+  let hasEmittedLeading = false;
 
   const cancel = () => {
     if (cancelScheduled !== null) {
@@ -55,6 +56,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
       cancelScheduled = null;
     }
     pending = [];
+    hasEmittedLeading = false;
   };
 
   const flush = () => {
@@ -62,6 +64,7 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
       cancelScheduled();
       cancelScheduled = null;
     }
+    hasEmittedLeading = false;
     if (pending.length === 0) {
       return;
     }
@@ -88,10 +91,10 @@ export function createFrameBatcher<T extends { event: string } = SseEventFrame>(
       onFlush([frame]);
       return;
     }
-    if (leadingImmediate && cancelScheduled === null && pending.length === 0) {
-      // 冷启动首 Token 零延迟立即同步渲染，同时开启帧冷却计时器以合并同一帧内的后续 delta
+    if (leadingImmediate && cancelScheduled === null && pending.length === 0 && !hasEmittedLeading) {
+      // 冷启动首帧零延迟立即同步渲染，不提前空转 scheduleFlush，待下一增量帧到达时再开启合帧调度
+      hasEmittedLeading = true;
       onFlush([frame]);
-      scheduleFlush();
       return;
     }
     pending.push(frame);

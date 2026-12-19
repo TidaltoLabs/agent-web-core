@@ -12,12 +12,20 @@ export interface RawSseFrame {
 
 /**
  * 增量扫描 SSE 文本缓冲区，拆分完整事件帧块（保留半包残余并忽略纯心跳注释）。
+ * 正确处理 `\r\n`、纯 `\r` 行尾、` \r\r` / `\n\r` 帧边界以及跨 chunk 被劈开的末尾 `\r`。
  *
  * @param buffer - 已累计解码的文本缓冲
  * @returns 已提取的原始帧列表与未闭合尾部的 rest 字符串
  */
 export function drainSseBuffer(buffer: string): { frames: RawSseFrame[]; rest: string } {
-  const normalized = buffer.replace(/\r\n/g, "\n");
+  // 若末尾是孤立的单个 '\r'（非 '\r\r' 也非 '\n\r'），扣留至下一 chunk 拼接以防劈开 '\r\n'
+  let working = buffer;
+  let trailingCr = "";
+  if (working.endsWith("\r") && !working.endsWith("\r\r") && !working.endsWith("\n\r")) {
+    working = working.slice(0, -1);
+    trailingCr = "\r";
+  }
+  const normalized = working.replace(/\r\n|\r/g, "\n");
   const frames: RawSseFrame[] = [];
   let start = 0;
 
@@ -55,12 +63,12 @@ export function drainSseBuffer(buffer: string): { frames: RawSseFrame[]; rest: s
     }
   }
 
-  return { frames, rest: normalized.slice(start) };
+  return { frames, rest: normalized.slice(start) + trailingCr };
 }
 
 /**
  * 将原始 RawSseFrame 解析并校验为强类型 SseEventFrame。
- * 保留 raw.data 原始行内容（不叠加多余空格，并对 id/event 剥离换行防头注入）。
+ * 保留 raw.data 原始行内容（不叠加多余空格，并对 id/event 剥离换行防头注入，归一化 `\r\n` 与纯 `\r`）。
  */
 export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
   const safeId = raw.id ? raw.id.replace(/[\r\n]/g, "") : undefined;
@@ -68,7 +76,7 @@ export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
   const headerLines = [
     ...(safeId ? [`id:${safeId}`] : []),
     `event:${safeEvent}`,
-    ...raw.data.replace(/\r\n/g, "\n").split("\n").map((line) => `data:${line}`)
+    ...raw.data.replace(/\r\n|\r/g, "\n").split("\n").map((line) => `data:${line}`)
   ];
   try {
     return parseSseFrame(`${headerLines.join("\n")}\n\n`);
@@ -82,7 +90,7 @@ export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
 
 /**
  * 增量解码二进制 SSE 响应流，按事件边界切分并解析为强类型 SseEventFrame。
- * 自动处理多字节 UTF-8 字符及单帧跨越多 chunk 到达、\r\n 行尾与注释心跳。
+ * 自动处理多字节 UTF-8 字符及单帧跨越多 chunk 到达、`\r\n`/纯 `\r` 行尾与注释心跳。
  *
  * @param body - Fetch 响应体字节流
  * @param signal - 可选中止信号
@@ -100,7 +108,11 @@ export async function* readSseStream(
   };
   if (signal) {
     if (signal.aborted) {
-      onAbort();
+      try {
+        await reader.cancel();
+      } catch {
+        // 忽略已关闭流的 cancel 异常
+      }
       return;
     }
     signal.addEventListener("abort", onAbort, { once: true });

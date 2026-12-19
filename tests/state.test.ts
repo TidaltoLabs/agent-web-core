@@ -446,7 +446,6 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       makeFrame("evidence_meta", {
         seq: 9,
         citations: [{ label: "体检空间" }],
-        sqlTrace: { datasource: "starrocks", masked: true },
         metadata: { source: "v1" }
       })
     );
@@ -460,7 +459,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(st.steps[0]?.masked).toBe(true);
     expect(st.content).toBe("脱敏后正文");
     expect(st.citations).toHaveLength(1);
-    expect(st.sqlTrace?.datasource).toBe("starrocks");
+    expect(st.evidenceMeta).toEqual({ source: "v1" });
     expect(st.status).toBe("awaiting_hitl");
     expect(st.totalMs).toBe(500);
 
@@ -541,7 +540,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     }
   });
 
-  it("覆盖 0.3.0 scopeCode、circuit_breaker、dedupeTurnDeliverables 与 TaskBoardController 筛选分页覆写回调", async () => {
+  it("覆盖 M29a metadata、D35 circuit_breaker、dedupeTurnDeliverables 与 TaskBoardController 筛选分页覆写回调", async () => {
     let st = createInitialTurnState();
     st = reduceTurnFrame(st, makeFrame("run_started", { seq: 1, runId: "r_cb", conversationUid: "c_cb", mode: "data" }));
     st = reduceTurnFrame(
@@ -550,8 +549,7 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
         seq: 2,
         tableId: "tbl_scope",
         title: "作用域表",
-        scopeCode: "org.hr",
-        scopeName: "人力域",
+        metadata: { scopeCode: "org.hr", scopeName: "人力域" },
         columns: ["部门"],
         rows: [["研发"]],
         totalRows: 1
@@ -565,11 +563,11 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       st,
       makeFrame("done", { seq: 4, finishReason: "circuit_breaker", reasonDetail: "连续两次 SQL 超限", usage: {} })
     );
-    expect(st.status).toBe("completed");
+    expect(st.status).toBe("error");
+    expect(st.phase).toBe("failed");
     expect(st.finishReason).toBe("circuit_breaker");
     expect(st.finishReasonDetail).toBe("连续两次 SQL 超限");
-    expect(st.evidenceTables[0]?.scopeCode).toBe("org.hr");
-    expect(st.evidenceTables[0]?.scopeName).toBe("人力域");
+    expect(st.evidenceTables[0]?.metadata).toEqual({ scopeCode: "org.hr", scopeName: "人力域" });
 
     let st2 = createInitialTurnState();
     st2 = reduceTurnFrame(

@@ -106,11 +106,12 @@ export function getHitlRevisionMeta(request: HitlRequestPayload | null | undefin
   const rawRound = parseFiniteNumeric(meta.roundNum ?? meta.round);
   const roundNum = rawRound !== null && rawRound >= 1 ? Math.floor(rawRound) : 1;
   const rawMax = parseFiniteNumeric(meta.maxRevisions);
-  const maxRevisions = rawMax !== null && rawMax >= 0 ? Math.floor(rawMax) : 2;
+  // maxRevisions 默认对齐后端 3；当显式设置为 0 时表示禁止修订，revisionsExhausted 必须为 true
+  const maxRevisions = rawMax !== null && rawMax >= 0 ? Math.floor(rawMax) : 3;
   const exhausted =
     typeof meta.revisionsExhausted === "boolean"
       ? meta.revisionsExhausted
-      : maxRevisions > 0 && roundNum >= maxRevisions;
+      : maxRevisions === 0 || roundNum >= maxRevisions;
   const draftId = typeof meta.draftId === "string" && meta.draftId.trim() ? meta.draftId.trim() : null;
   return {
     roundNum,
@@ -151,7 +152,9 @@ export function createInitialHitlFormValues(
   const baseInit = stripProtectedHitlKeys(request.initialValues ?? {}, request, extraProtectedKeys);
   const result: Record<string, unknown> = { ...baseInit };
   for (const field of request.fields ?? []) {
-    const rawVal = baseInit[field.name] !== undefined ? baseInit[field.name] : field.defaultValue;
+    const rawInit = baseInit[field.name];
+    // 显式 null 与 undefined 均回落至 defaultValue，同时严格保留合法假值 false / 0 / "" / []
+    const rawVal = rawInit !== undefined && rawInit !== null ? rawInit : field.defaultValue;
     switch (field.fieldType) {
       case "multiselect":
         result[field.name] = Array.isArray(rawVal) ? rawVal.map(String) : [];
@@ -181,8 +184,29 @@ export function createInitialHitlFormValues(
   return result;
 }
 
+function isValidCalendarDate(raw: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) {
+    return false;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  // 使用 setUTCFullYear 避免 year < 100 时 Date.UTC 自动映射到 1900+year
+  const dt = new Date(Date.UTC(0, 0, 1));
+  dt.setUTCFullYear(year, month - 1, day);
+  return (
+    dt.getUTCFullYear() === year &&
+    dt.getUTCMonth() === month - 1 &&
+    dt.getUTCDate() === day
+  );
+}
+
 /**
- * 校验表单字段合法性，返回字段错误映射；明确拒收 `boolean` 以免 `Number(false) === 0` 漏过数值校验。
+ * 校验表单字段合法性，返回字段错误映射；明确拒收 `boolean` 伪数字，并完整校验 `select`/`multiselect`/`date`。
  */
 export function validateHitlFormValues(
   request: HitlRequestPayload,
@@ -191,9 +215,22 @@ export function validateHitlFormValues(
   const errors: Record<string, string> = {};
   for (const field of request.fields ?? []) {
     const val = values[field.name];
+    const allowedOptionIds =
+      !field.allowCustom && field.options && field.options.length > 0
+        ? new Set(field.options.map((opt) => opt.id.trim()))
+        : null;
     if (field.fieldType === "multiselect") {
-      if (field.required && (!Array.isArray(val) || val.length === 0)) {
+      if (val !== undefined && val !== null && !Array.isArray(val)) {
+        errors[field.name] = `${field.label}须为选项列表`;
+        continue;
+      }
+      const items = Array.isArray(val) ? val.map((item) => String(item).trim()) : [];
+      if (field.required && items.length === 0) {
         errors[field.name] = `${field.label}至少选择一项`;
+        continue;
+      }
+      if (allowedOptionIds && items.some((item) => !allowedOptionIds.has(item))) {
+        errors[field.name] = `${field.label}包含无效选项`;
       }
       continue;
     }
@@ -218,8 +255,18 @@ export function validateHitlFormValues(
       continue;
     }
     const textVal = typeof val === "string" ? val.trim() : val === null || val === undefined ? "" : String(val).trim();
-    if (field.required && textVal === "") {
-      errors[field.name] = `请填写${field.label}`;
+    if (textVal === "") {
+      if (field.required) {
+        errors[field.name] = `请填写${field.label}`;
+      }
+      continue;
+    }
+    if (field.fieldType === "select" && allowedOptionIds && !allowedOptionIds.has(textVal)) {
+      errors[field.name] = `${field.label}选项无效`;
+      continue;
+    }
+    if (field.fieldType === "date" && !isValidCalendarDate(textVal)) {
+      errors[field.name] = `请输入有效的${field.label}（YYYY-MM-DD）`;
     }
   }
   return errors;
@@ -281,6 +328,10 @@ export function isHitlTurnResolved(
     return true;
   }
 
+  // 克隆正则避免 /g 或 /y 修饰符污染调用方传入对象的 lastIndex
+  const retryPattern = options?.retryableReplyPattern
+    ? new RegExp(options.retryableReplyPattern.source, options.retryableReplyPattern.flags)
+    : null;
   let hasSubsequentUser = false;
   let hasRetrySignal = false;
   let hasDeliverableAfterRetry = false;
@@ -294,7 +345,11 @@ export function isHitlTurnResolved(
     const meta = later.metadata ?? {};
     const flaggedRetry = meta.hitlRetryable === true || meta.hitlRejected === true;
     const text = later.cleanContent ?? later.content ?? "";
-    const matchedPattern = Boolean(options?.retryableReplyPattern && text && options.retryableReplyPattern.test(text));
+    let matchedPattern = false;
+    if (retryPattern && text) {
+      retryPattern.lastIndex = 0;
+      matchedPattern = retryPattern.test(text);
+    }
     if (flaggedRetry || matchedPattern) {
       hasRetrySignal = true;
       hasDeliverableAfterRetry = false;
