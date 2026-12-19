@@ -20,7 +20,19 @@ export const DEFAULT_PROTECTED_HITL_KEYS: readonly string[] = [
   "revisionsExhausted",
   "revisions_exhausted",
   "protectedKeys",
-  "protected_keys"
+  "protected_keys",
+  // 与后端 agent_plugins/_sanitize.py DEFAULT_PROTECTED_ARG_KEYS 严格对齐
+  "argumentsHash",
+  "arguments_hash",
+  "sql",
+  "export_ticket",
+  "exportTicket",
+  "ticket_id",
+  "ticketId",
+  "space_code",
+  "spaceCode",
+  "datasource_id",
+  "datasourceId"
 ];
 
 export interface HitlRevisionMeta {
@@ -66,9 +78,8 @@ function resolveProtectedKeySet(
     for (const k of requestOrKeys) {
       if (k) keys.add(String(k));
     }
-  } else if (requestOrKeys && typeof requestOrKeys === "object") {
-    const req = requestOrKeys as HitlRequestPayload;
-    const rawList = req.metadata?.protectedKeys;
+  } else if (requestOrKeys && typeof requestOrKeys === "object" && "metadata" in requestOrKeys) {
+    const rawList = requestOrKeys.metadata?.protectedKeys;
     if (Array.isArray(rawList)) {
       for (const k of rawList) {
         if (typeof k === "string" && k.trim()) {
@@ -125,7 +136,7 @@ export function getHitlRevisionMeta(request: HitlRequestPayload | null | undefin
  * 依据 `C18` 从用户输入或初始回显字典中剔除全部受保护的内部服务端键，返回干净浅拷贝。
  */
 export function stripProtectedHitlKeys(
-  record: Record<string, unknown> | null | undefined,
+  record: Readonly<Record<string, unknown>> | null | undefined,
   requestOrKeys?: HitlRequestPayload | ReadonlyArray<string>,
   extraProtectedKeys?: ReadonlyArray<string>
 ): Record<string, unknown> {
@@ -371,7 +382,29 @@ export function isHitlTurnResolved(
 }
 
 /**
+ * 从受信 `approval` 请求 `metadata` 提取顶层审批闭环元信息（`toolName` 与 `argumentsHash`）。
+ */
+export function extractTrustedApprovalMeta(
+  request: HitlRequestPayload
+): { toolName?: string; argumentsHash?: string } {
+  if (request.kind !== "approval") {
+    return {};
+  }
+  const meta = request.metadata;
+  const out: { toolName?: string; argumentsHash?: string } = {};
+  if (meta && typeof meta.toolName === "string" && meta.toolName.trim()) {
+    out.toolName = meta.toolName.trim();
+  }
+  if (meta && typeof meta.argumentsHash === "string" && meta.argumentsHash.trim()) {
+    out.argumentsHash = meta.argumentsHash.trim();
+  }
+  return out;
+}
+
+/**
  * 构造符合 C17/C18 规范的安全 `HitlResolution`（修订上限耗尽时强制忽略残留 `customInput` 消除死锁）。
+ * 当 `request.kind === "approval"` 且 `action === "confirm"` 时，从受信 `request.metadata` 透传
+ * 顶层 `toolName` 与 `argumentsHash` 至 `payload`，确保服务端 `RiskApprovalBeforeToolHook` 校验闭环。
  */
 export function buildSafeHitlResolution(
   request: HitlRequestPayload,
@@ -379,7 +412,8 @@ export function buildSafeHitlResolution(
 ): HitlResolution {
   const rev = getHitlRevisionMeta(request);
   const resolvedAction: HitlAction = params.action ?? (params.approved === false ? "cancel" : "confirm");
-  const resolvedApproved = resolvedAction === "cancel" ? false : (params.approved ?? true);
+  // 与后端 schemas.py 100% 对齐：cancel/revise 必须为 approved: false，confirm 必须为 approved: true，严禁矛盾组合
+  const resolvedApproved = resolvedAction === "confirm";
   const trimmedCustom =
     typeof params.customInput === "string" && params.customInput.trim() ? params.customInput.trim() : undefined;
   const safeCustomInput = rev.revisionsExhausted && resolvedAction === "confirm" ? undefined : trimmedCustom;
@@ -398,12 +432,15 @@ export function buildSafeHitlResolution(
 
   const sanitizedValues =
     params.values !== undefined ? stripProtectedHitlKeys(params.values, request, params.extraProtectedKeys) : undefined;
+  const approvalMeta = resolvedAction === "confirm" ? extractTrustedApprovalMeta(request) : {};
+  const hasApprovalMeta = Object.keys(approvalMeta).length > 0;
 
   const payload =
-    sanitizedValues !== undefined || selectedIds !== undefined
+    sanitizedValues !== undefined || selectedIds !== undefined || hasApprovalMeta
       ? {
           ...(sanitizedValues !== undefined ? { values: sanitizedValues } : {}),
-          ...(selectedIds !== undefined ? { selectedOptionIds: selectedIds } : {})
+          ...(selectedIds !== undefined ? { selectedOptionIds: selectedIds } : {}),
+          ...approvalMeta
         }
       : undefined;
 

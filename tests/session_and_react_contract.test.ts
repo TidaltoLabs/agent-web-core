@@ -443,10 +443,11 @@ describe("0.4.0 React useSyncExternalStore 兼容、快照水合与多轮编排"
     view = reduceTurnFrame(view, makeFrame("evidence_meta", { seq: 8, citations: [] }));
     expect(view.citations).toHaveLength(1);
 
-    view = reduceTurnFrame(view, makeFrame("phase_changed", { seq: 9, fromPhase: "ingress", toPhase: "done", reason: "refuse", step: 1 }));
+    view = reduceTurnFrame(view, makeFrame("phase_changed", { seq: 9, fromPhase: "ingress", toPhase: "finalize", reason: "prep_refuse", step: 1 }));
+    view = reduceTurnFrame(view, makeFrame("phase_changed", { seq: 10, fromPhase: "finalize", toPhase: "done", reason: "refuse", step: 1 }));
     expect(view.phase).toBe("done");
     expect(view.status).toBe("streaming");
-    view = reduceTurnFrame(view, makeFrame("done", { seq: 10, finishReason: "refused", usage: {} }));
+    view = reduceTurnFrame(view, makeFrame("done", { seq: 11, finishReason: "refused", usage: {} }));
     expect(view.status).toBe("refused");
 
     // 2. hydrateTurnState 保留 running 步骤 ok=null

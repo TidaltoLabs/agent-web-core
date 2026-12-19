@@ -26,6 +26,7 @@ import {
   validateHitlFormValues
 } from "../packages/agent-state/src/index.js";
 
+import { computeBackoffMs } from "../packages/agent-client/src/sse-stream.js";
 import { isPlainRecord } from "../packages/agent-state/src/turn-clone.js";
 
 function makeFrame(event: string, payload: Record<string, unknown>) {
@@ -186,17 +187,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       randomSpy.mockRestore();
 
       // jitter=false 且检查 maxBackoffMs 上限截断
-      const deterministicClient = new AgentClient({
-        maxRetries: 1,
-        initialBackoffMs: 100,
-        maxBackoffMs: 120,
-        jitter: false,
-        fetchImpl: async () => new Response("down", { status: 503 })
-      });
-      const compute = (deterministicClient as unknown as { computeBackoffMs: (a: number) => number }).computeBackoffMs.bind(deterministicClient);
-      expect(compute(1)).toBe(100);
-      expect(compute(2)).toBe(120);
-      expect(compute(5)).toBe(120);
+      expect(computeBackoffMs({ maxRetries: 1, initialBackoffMs: 100, maxBackoffMs: 120, jitter: false }, 1)).toBe(100);
+      expect(computeBackoffMs({ maxRetries: 1, initialBackoffMs: 100, maxBackoffMs: 120, jitter: false }, 2)).toBe(120);
+      expect(computeBackoffMs({ maxRetries: 1, initialBackoffMs: 100, maxBackoffMs: 120, jitter: false }, 5)).toBe(120);
 
       // streamDirect 首次退避期间 abort 不得发起第二次请求
       let abortCalls = 0;
@@ -356,11 +349,19 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       nowMs += 600;
       expect(mem.getRunCheckpoint("r4")).toBeNull();
 
-      // 2. SessionStorageSeqStore：节流 + _savedAt 剥离 + 历史无 _savedAt TTL + 孤儿清理
+      // 2. SessionStorageSeqStore：单 key 原子快照 + 节流 + 内部元数据剥离 + TTL + 孤儿清理
       const { data, storage } = makeMemoryStorage();
-      // 写入无 _savedAt 的历史旧条目（updatedAt > 0 参与 TTL，updatedAt === 0 不过期）
-      data.set("p:run:r_legacy_old", JSON.stringify({ runId: "r_legacy_old", lastSeq: 1, updatedAt: 100 }));
-      data.set("p:run:r_legacy_zero", JSON.stringify({ runId: "r_legacy_zero", lastSeq: 2, updatedAt: 0 }));
+      // 写入单 key 历史旧条目（updatedAt > 0 参与 TTL，updatedAt === 0 不过期）
+      data.set(
+        "p:state",
+        JSON.stringify({
+          version: 1,
+          entries: [
+            { runId: "r_legacy_old", lastSeq: 1, updatedAt: 100, savedAt: 0, version: 1 },
+            { runId: "r_legacy_zero", lastSeq: 2, updatedAt: 0, savedAt: 0, version: 1 }
+          ]
+        })
+      );
 
       const store = new SessionStorageSeqStore("p:", storage, {
         maxEntries: 3,
@@ -371,43 +372,48 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       expect(store.getRunCheckpoint("r_legacy_old")).toBeNull();
       expect(store.getRunCheckpoint("r_legacy_zero")?.lastSeq).toBe(2);
 
-      // 首写 Leading 同步直写
+      // 首写 Leading 同步直写单 key
       store.saveRunCheckpoint({ conversationUid: "cA", runId: "rA1", lastSeq: 1, updatedAt: 1 });
-      expect(data.has("p:run:rA1")).toBe(true);
+      const readState = () => JSON.parse(data.get("p:state") ?? '{"version":0,"entries":[]}') as {
+        version: number;
+        entries: Array<{ runId: string; lastSeq: number }>;
+      };
+      expect(readState().entries.some((e) => e.runId === "rA1")).toBe(true);
       const readBack = store.getRunCheckpoint("rA1");
       expect(readBack).toEqual({ conversationUid: "cA", runId: "rA1", lastSeq: 1, updatedAt: 1 });
-      expect("_savedAt" in (readBack as unknown as Record<string, unknown>)).toBe(false);
+      expect("savedAt" in (readBack as unknown as Record<string, unknown>)).toBe(false);
+      expect("version" in (readBack as unknown as Record<string, unknown>)).toBe(false);
 
       // 窗口内连续写入合并为 Trailing
       nowMs += 100;
       store.saveRunCheckpoint({ conversationUid: "cA", runId: "rA1", lastSeq: 2, updatedAt: 2 });
       store.saveRunCheckpoint({ conversationUid: "cA", runId: "rA1", lastSeq: 3, updatedAt: 3 });
-      expect(JSON.parse(data.get("p:run:rA1")!).lastSeq).toBe(1);
+      expect(readState().entries.find((e) => e.runId === "rA1")?.lastSeq).toBe(1);
       // 读接口必须能立即看到 trailing 中的最新值
       expect(store.getRunCheckpoint("rA1")?.lastSeq).toBe(3);
       vi.advanceTimersByTime(200);
-      expect(JSON.parse(data.get("p:run:rA1")!).lastSeq).toBe(3);
+      expect(readState().entries.find((e) => e.runId === "rA1")?.lastSeq).toBe(3);
 
-      // 同会话新 runId 覆盖自动清理旧 runId 孤儿键
+      // 同会话新 runId 覆盖自动清理旧 runId
       store.saveRunCheckpoint({ conversationUid: "cA", runId: "rA2", lastSeq: 1, updatedAt: 4 });
-      expect(data.has("p:run:rA1")).toBe(false);
+      expect(readState().entries.some((e) => e.runId === "rA1")).toBe(false);
       expect(store.getConversationRun("cA")?.runId).toBe("rA2");
 
       // clearRunCheckpoint 清 pendingWrites 与取消空闲定时器
       nowMs += 50;
       store.saveRunCheckpoint({ conversationUid: "cA", runId: "rA2", lastSeq: 9, updatedAt: 5 });
       store.clearRunCheckpoint("rA2");
-      expect(data.has("p:run:rA2")).toBe(false);
+      expect(readState().entries.some((e) => e.runId === "rA2")).toBe(false);
       vi.advanceTimersByTime(500);
-      expect(data.has("p:run:rA2")).toBe(false);
+      expect(readState().entries.some((e) => e.runId === "rA2")).toBe(false);
 
-      // 3. QuotaExceededError 逐批淘汰旧条目并重试成功（不置 storageUnavailable）
+      // 3. QuotaExceededError 逐条淘汰旧条目并重试成功（不置 storageUnavailable）
       const qData = new Map<string, string>();
-      let maxKeys = 5;
+      let maxChars = 400;
       const quotaStorage: StorageLike = {
         getItem: (k) => qData.get(k) ?? null,
         setItem: (k, v) => {
-          if (!qData.has(k) && qData.size >= maxKeys) {
+          if (v.length > maxChars) {
             const err = new Error("Storage full");
             err.name = "QuotaExceededError";
             throw err;
@@ -421,9 +427,9 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       const qStore = new SessionStorageSeqStore("q:", quotaStorage, { writeThrottleMs: 0, maxEntries: 10, now: clock });
       qStore.saveRunCheckpoint({ conversationUid: "qc1", runId: "qr1", lastSeq: 1, updatedAt: 1 });
       qStore.saveRunCheckpoint({ conversationUid: "qc2", runId: "qr2", lastSeq: 2, updatedAt: 2 });
-      maxKeys = 4;
+      maxChars = 180;
       qStore.saveRunCheckpoint({ conversationUid: "qc3", runId: "qr3", lastSeq: 3, updatedAt: 3 });
-      expect(qData.has("q:run:qr3")).toBe(true);
+      expect(qData.get("q:state")).toContain("qr3");
       expect(qStore.getRunCheckpoint("qr3")?.lastSeq).toBe(3);
 
       // 4. SecurityError 才永久置 storageUnavailable 走内存
@@ -921,16 +927,8 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     expect(refreshCalls).toBe(1);
 
     // P2-5：initialBackoffMs=0 与 maxBackoffMs=Infinity 不出 NaN；requestJson null/ReadableStream 不默认加 JSON 头
-    const zeroBackoffClient = new AgentClient({
-      maxRetries: Number.NaN,
-      initialBackoffMs: 0,
-      maxBackoffMs: Number.POSITIVE_INFINITY,
-      jitter: true,
-      fetchImpl: async () => Response.json({ ok: true })
-    });
-    const compute = (zeroBackoffClient as unknown as { computeBackoffMs: (a: number) => number }).computeBackoffMs.bind(zeroBackoffClient);
-    expect(compute(1)).toBe(0);
-    expect(compute(5)).toBe(0);
+    expect(computeBackoffMs({ maxRetries: 0, initialBackoffMs: 0, maxBackoffMs: Number.POSITIVE_INFINITY, jitter: true }, 1)).toBe(0);
+    expect(computeBackoffMs({ maxRetries: 0, initialBackoffMs: 0, maxBackoffMs: Number.POSITIVE_INFINITY, jitter: true }, 5)).toBe(0);
 
     const seenBodyCts: Array<{ url: string; ct: string | null }> = [];
     const ctClient = new AgentClient({
@@ -1001,13 +999,13 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       expect(evData.has("ev:run:r2")).toBe(false);
       evStore.dispose();
 
-      // P1-4：convOk === false 时回滚本轮新写 runKey，并保留内存读回；clearConversationRun 清理索引孤儿 runKey
+      // P1-4：单 key 原子写遇配额失败保留内存读回；clearConversationRun 原子清除同会话条目
       const rbData = new Map<string, string>();
-      let failConvKey = true;
+      let failRbWrite = true;
       const rbStorage: StorageLike = {
         getItem: (k) => rbData.get(k) ?? null,
         setItem: (k, v) => {
-          if (failConvKey && k.includes(":conv:")) {
+          if (failRbWrite && k === "rb:state") {
             const e = new Error("quota");
             e.name = "QuotaExceededError";
             throw e;
@@ -1020,14 +1018,20 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       };
       const rbStore = new SessionStorageSeqStore("rb:", rbStorage, { writeThrottleMs: 0 });
       rbStore.saveRunCheckpoint({ conversationUid: "c_rb", runId: "r_rb", lastSeq: 4, updatedAt: 1 });
-      expect(rbData.has("rb:run:r_rb")).toBe(false);
+      expect(rbData.has("rb:state")).toBe(false);
       expect(rbStore.getRunCheckpoint("r_rb")?.lastSeq).toBe(4);
-      failConvKey = false;
-      // 模拟索引里存在孤儿 runId（无 conv 键）
-      rbData.set("rb:run:r_orphan", JSON.stringify({ conversationUid: "c_orph", runId: "r_orphan", lastSeq: 7, updatedAt: 0 }));
-      rbData.set("rb:__index__", JSON.stringify([{ runId: "r_orphan", conversationUid: "c_orph", savedAt: clockMs }]));
+      failRbWrite = false;
+      rbData.set(
+        "rb:state",
+        JSON.stringify({
+          version: 1,
+          entries: [{ conversationUid: "c_orph", runId: "r_orphan", lastSeq: 7, updatedAt: 0, savedAt: clockMs, version: 1 }]
+        })
+      );
       rbStore.clearConversationRun("c_orph");
-      expect(rbData.has("rb:run:r_orphan")).toBe(false);
+      const rbSnap = JSON.parse(rbData.get("rb:state") ?? "{}") as { entries?: Array<{ runId: string }>; tombstones?: Record<string, number> };
+      expect(rbSnap.entries?.some((e) => e.runId === "r_orphan")).toBe(false);
+      expect(rbSnap.tombstones?.r_orphan).toBeTypeOf("number");
       rbStore.dispose();
     } finally {
       vi.useRealTimers();
@@ -1201,10 +1205,17 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     );
     expect(({} as Record<string, unknown>).mergePolluted).toBeUndefined();
     let cbSt = createInitialTurnState();
-    cbSt = reduceTurnFrame(cbSt, makeFrame("phase_changed", { seq: 1, fromPhase: "ingress", toPhase: "done", step: 1 }));
+    cbSt = reduceTurnFrame(cbSt, makeFrame("phase_changed", { seq: 1, fromPhase: "ingress", toPhase: "finalize", step: 1 }));
     cbSt = reduceTurnFrame(cbSt, makeFrame("done", { seq: 2, finishReason: "circuit_breaker", usage: {} }));
     expect(cbSt.phase).toBe("failed");
     expect(cbSt.status).toBe("error");
+    // 终态单调保护：已进入 done 终态后，迟到 circuit_breaker 不反向覆写为 failed
+    let doneSt = createInitialTurnState();
+    doneSt = reduceTurnFrame(doneSt, makeFrame("phase_changed", { seq: 1, fromPhase: "ingress", toPhase: "finalize", step: 1 }));
+    doneSt = reduceTurnFrame(doneSt, makeFrame("phase_changed", { seq: 2, fromPhase: "finalize", toPhase: "done", step: 1 }));
+    doneSt = reduceTurnFrame(doneSt, makeFrame("done", { seq: 3, finishReason: "circuit_breaker", usage: {} }));
+    expect(doneSt.phase).toBe("done");
+    expect(doneSt.status).toBe("completed");
     const dehEmptyMeta = dehydrateTurnState({
       ...cbSt,
       transitions: [{ fromPhase: "ingress", toPhase: "done", step: 1, reason: "", metadata: {} }]
@@ -1231,13 +1242,13 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     expect(validateHitlFormValues(fReq, { d: "0050-02-29" }).d).toBeTruthy();
   });
 
-  it("复审 P1 回归（1）：readIndex/rollback SecurityError 降级与 indexKey Quota 实时重算序列化", () => {
-    // 1. readIndex() 抛 SecurityError 后再 saveRunCheckpoint 必须走 fallback 立即可读最新游标
+  it("复审 P1 回归（1）：单 key Storage SecurityError 降级与 Quota 淘汰重试", () => {
+    // 1. getItem 抛 SecurityError 后再 saveRunCheckpoint 必须走 fallback 立即可读最新游标
     const secIdxData = new Map<string, string>();
-    let throwSecOnIndex = false;
+    let throwSecOnState = false;
     const secIdxStorage: StorageLike = {
       getItem: (k) => {
-        if (throwSecOnIndex && k.endsWith("__index__")) {
+        if (throwSecOnState && k === "si:state") {
           const e = new Error("security blocked");
           e.name = "SecurityError";
           throw e;
@@ -1253,50 +1264,22 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     };
     const secIdxStore = new SessionStorageSeqStore("si:", secIdxStorage, { writeThrottleMs: 0 });
     secIdxStore.saveRunCheckpoint({ conversationUid: "c_si", runId: "r_si", lastSeq: 1, updatedAt: 1 });
-    throwSecOnIndex = true;
+    throwSecOnState = true;
     secIdxStore.saveRunCheckpoint({ conversationUid: "c_si", runId: "r_si", lastSeq: 2, updatedAt: 2 });
     secIdxStore.saveRunCheckpoint({ conversationUid: "c_si", runId: "r_si", lastSeq: 9, updatedAt: 3 });
     expect(secIdxStore.getRunCheckpoint("r_si")?.lastSeq).toBe(9);
     expect(secIdxStore.getConversationRun("c_si")?.lastSeq).toBe(9);
 
-    // 1b. rollbackPartialPersist 期间抛 SecurityError 降级后，同 runId 更新不锁死旧游标
-    const rbSecData = new Map<string, string>();
-    const rbSecStorage: StorageLike = {
-      getItem: (k) => rbSecData.get(k) ?? null,
-      setItem: (k, v) => {
-        if (k.includes(":conv:")) {
-          const q = new Error("quota");
-          q.name = "QuotaExceededError";
-          throw q;
-        }
-        rbSecData.set(k, v);
-      },
-      removeItem: (k) => {
-        if (k.includes(":run:")) {
-          const s = new Error("security blocked during rollback");
-          s.name = "SecurityError";
-          throw s;
-        }
-        rbSecData.delete(k);
-      }
-    };
-    const rbSecStore = new SessionStorageSeqStore("rs:", rbSecStorage, { writeThrottleMs: 0 });
-    rbSecStore.saveRunCheckpoint({ conversationUid: "c_rs", runId: "r_rs", lastSeq: 3, updatedAt: 1 });
-    rbSecStore.saveRunCheckpoint({ conversationUid: "c_rs", runId: "r_rs", lastSeq: 8, updatedAt: 2 });
-    expect(rbSecStore.getRunCheckpoint("r_rs")?.lastSeq).toBe(8);
-    expect(rbSecStore.getConversationRun("c_rs")?.lastSeq).toBe(8);
-    rbSecStore.dispose();
-
-    // 2. 写 indexKey 触发 QuotaExceededError 淘汰 victim 后重试，写入的 JSON 必须已不含被淘汰条目且体积减小
+    // 2. 单 key 写入触发 QuotaExceededError 淘汰最旧条目后重试成功，体积真实缩小
     const idxQData = new Map<string, string>();
-    let firstBigIdxLen = 0;
-    let failIdxOnce = false;
+    let firstBigLen = 0;
+    let failOnce = false;
     const idxQStorage: StorageLike = {
       getItem: (k) => idxQData.get(k) ?? null,
       setItem: (k, v) => {
-        if (failIdxOnce && k === "iq:__index__") {
-          firstBigIdxLen = v.length;
-          failIdxOnce = false;
+        if (failOnce && k === "iq:state") {
+          firstBigLen = v.length;
+          failOnce = false;
           const e = new Error("quota");
           e.name = "QuotaExceededError";
           throw e;
@@ -1309,17 +1292,17 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
     };
     const idxQStore = new SessionStorageSeqStore("iq:", idxQStorage, { writeThrottleMs: 0 });
     idxQStore.saveRunCheckpoint({ conversationUid: "c1", runId: "r_old_idx", lastSeq: 1, updatedAt: 1 });
-    failIdxOnce = true;
+    failOnce = true;
     idxQStore.saveRunCheckpoint({ conversationUid: "c2", runId: "r_new_idx", lastSeq: 2, updatedAt: 2 });
-    const savedIdxRaw = idxQData.get("iq:__index__") ?? "[]";
-    expect(savedIdxRaw.length).toBeLessThan(firstBigIdxLen);
-    expect(savedIdxRaw).not.toContain("r_old_idx");
-    expect(savedIdxRaw).toContain("r_new_idx");
+    const savedRaw = idxQData.get("iq:state") ?? "{}";
+    expect(savedRaw.length).toBeLessThan(firstBigLen);
+    expect(savedRaw).not.toContain("r_old_idx");
+    expect(savedRaw).toContain("r_new_idx");
     idxQStore.dispose();
   });
 
   it("复审 P1 回归（2）：Quota 淘汰防复活、streamDirect 401 直停、宽限回退与异常取消 batcher", async () => {
-    // 3. Quota 淘汰 pendingWrites 条目后 flush() 不复活（且 flush 动态弹出）
+    // 3. 单 key Quota 淘汰 pendingUpserts 条目后 flush() 不复活
     vi.useFakeTimers();
     try {
       let nowMs = 1_000;
@@ -1328,7 +1311,7 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       const qpStorage: StorageLike = {
         getItem: (k) => qpData.get(k) ?? null,
         setItem: (k, v) => {
-          if (failOnceOnR2 && k === "qp:run:r_p2") {
+          if (failOnceOnR2 && v.includes("r_p2")) {
             failOnceOnR2 = false;
             const e = new Error("quota");
             e.name = "QuotaExceededError";
@@ -1346,13 +1329,13 @@ describe("M31b agent-web-core 韧性、一致性与内聚重构验证", () => {
       });
       qpStore.saveRunCheckpoint({ conversationUid: "c1", runId: "r_p1", lastSeq: 1, updatedAt: 1 });
       nowMs += 20;
-      // r_p1 进入 pendingWrites
+      // r_p1 进入 pendingUpserts
       qpStore.saveRunCheckpoint({ conversationUid: "c1", runId: "r_p1", lastSeq: 2, updatedAt: 2 });
       failOnceOnR2 = true;
-      // r_p2 leading 写入遇到一次 quota 淘汰掉 r_p1（含其 pendingWrites）
+      // r_p2 leading 写入遇到一次 quota 淘汰掉 r_p1（含其 pendingUpserts）
       qpStore.saveRunCheckpoint({ conversationUid: "c2", runId: "r_p2", lastSeq: 1, updatedAt: 3 });
       qpStore.flush();
-      expect(qpData.has("qp:run:r_p1")).toBe(false);
+      expect(qpData.get("qp:state") ?? "").not.toContain("r_p1");
       expect(qpStore.getRunCheckpoint("r_p1")).toBeNull();
       qpStore.dispose();
 

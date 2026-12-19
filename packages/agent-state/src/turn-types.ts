@@ -2,6 +2,7 @@ import type {
   ArtifactPlaceholder,
   AsyncTaskRecord,
   DonePayload,
+  DoneUsage,
   HitlRequestPayload,
   TransitionRecord,
   TurnPhase
@@ -25,153 +26,153 @@ export type TurnPhaseCategory =
   | "terminal";
 
 export interface SubagentStepView {
-  stepId: string;
-  subagentId: string;
-  subagentTitle: string;
-  title: string;
-  status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
-  stepIndex?: number | null;
-  phase?: string | null;
-  category?: string | null;
-  summary?: string | null;
-  toolName?: string | null;
-  latencyMs?: number | null;
-  ok?: boolean | null;
-  errorCode?: string | null;
-  argsSummary?: Record<string, unknown> | null;
-  resultSummary?: Record<string, unknown> | null;
+  readonly stepId: string;
+  readonly subagentId: string;
+  readonly subagentTitle: string;
+  readonly title: string;
+  readonly status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
+  readonly stepIndex?: number | null;
+  readonly phase?: string | null;
+  readonly category?: string | null;
+  readonly summary?: string | null;
+  readonly toolName?: string | null;
+  readonly latencyMs?: number | null;
+  readonly ok?: boolean | null;
+  readonly errorCode?: string | null;
+  readonly argsSummary?: Readonly<Record<string, unknown>> | null;
+  readonly resultSummary?: Readonly<Record<string, unknown>> | null;
 }
 
 export interface StepRetryView {
-  attempt: number;
-  maxAttempts: number;
-  reasonCode: string;
-  reasonText: string;
-  fixHint: string;
+  readonly attempt: number;
+  readonly maxAttempts: number;
+  readonly reasonCode: string;
+  readonly reasonText: string;
+  readonly fixHint: string;
 }
 
 export interface StepCardView {
-  stepId: string;
-  toolName: string;
-  title: string;
-  toolCallId?: string | null;
-  parentStepId?: string | null;
-  subagentId?: string | null;
-  subagentTitle?: string | null;
-  stage?: string | null;
-  stepIndex?: number | null;
-  phase?: string | null;
-  category?: string | null;
-  argsSummary?: Record<string, unknown> | null;
-  resultSummary?: Record<string, unknown> | null;
-  masked?: boolean;
-  hidden?: boolean;
-  isMeta?: boolean;
-  ok?: boolean | null;
-  status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
-  latencyMs?: number;
-  summary?: string | null;
-  errorCode?: string | null;
-  expanded: boolean;
-  retries?: StepRetryView[];
-  subagentSteps: SubagentStepView[];
+  readonly stepId: string;
+  readonly toolName: string;
+  readonly title: string;
+  readonly toolCallId?: string | null;
+  readonly parentStepId?: string | null;
+  readonly subagentId?: string | null;
+  readonly subagentTitle?: string | null;
+  readonly stage?: string | null;
+  readonly stepIndex?: number | null;
+  readonly phase?: string | null;
+  readonly category?: string | null;
+  readonly argsSummary?: Readonly<Record<string, unknown>> | null;
+  readonly resultSummary?: Readonly<Record<string, unknown>> | null;
+  readonly masked?: boolean;
+  readonly hidden?: boolean;
+  readonly isMeta?: boolean;
+  readonly ok?: boolean | null;
+  readonly status: "running" | "ok" | "error" | "cached" | "blocked" | "warn";
+  readonly latencyMs?: number;
+  readonly summary?: string | null;
+  readonly errorCode?: string | null;
+  readonly expanded: boolean;
+  readonly retries?: readonly StepRetryView[];
+  readonly subagentSteps: readonly SubagentStepView[];
 }
 
 export interface ThinkingView {
-  text: string;
-  collapsed: boolean;
-  autoCollapsed: boolean;
-  elapsedMs?: number;
+  readonly text: string;
+  readonly collapsed: boolean;
+  readonly autoCollapsed: boolean;
+  readonly elapsedMs?: number;
 }
 
 export interface ContextCompactedView {
-  beforeTokens: number;
-  afterTokens: number;
-  keptMessages: number;
+  readonly beforeTokens: number;
+  readonly afterTokens: number;
+  readonly keptMessages: number;
 }
 
 export interface ChartArtifactView {
-  chartId: string;
-  chartType: string;
-  title: string;
-  option: Record<string, unknown>;
-  diagramCode?: string | null;
-  caption?: string | null;
-  theme?: string | null;
-  height?: number | null;
-  aspectRatio?: string | null;
-  yamlFence?: string | null;
-  metadata?: Record<string, unknown>;
+  readonly chartId: string;
+  readonly chartType: string;
+  readonly title: string;
+  readonly option: Readonly<Record<string, unknown>>;
+  readonly diagramCode?: string | null;
+  readonly caption?: string | null;
+  readonly theme?: string | null;
+  readonly height?: number | null;
+  readonly aspectRatio?: string | null;
+  readonly yamlFence?: string | null;
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface CustomArtifactView {
-  artifactId: string;
-  artifactType: string;
-  title: string;
-  data: Record<string, unknown>;
-  schemaVersion?: string | null;
-  metadata?: Record<string, unknown>;
+  readonly artifactId: string;
+  readonly artifactType: string;
+  readonly title: string;
+  readonly data: Readonly<Record<string, unknown>>;
+  readonly schemaVersion?: string | null;
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface EvidenceTableView {
-  tableId: string;
-  title: string;
-  columns: string[];
-  rows: Array<Record<string, unknown> | unknown[]>;
-  totalRows: number;
-  truncated: boolean;
-  maskedColumns?: string[];
-  metadata?: Record<string, unknown>;
+  readonly tableId: string;
+  readonly title: string;
+  readonly columns: readonly string[];
+  readonly rows: readonly (Readonly<Record<string, unknown>> | readonly unknown[])[];
+  readonly totalRows: number;
+  readonly truncated: boolean;
+  readonly maskedColumns?: readonly string[];
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface TurnErrorView {
-  errorCode: string;
-  message: string;
-  retryable: boolean;
+  readonly errorCode: string;
+  readonly message: string;
+  readonly retryable: boolean;
 }
 
 export interface TurnViewState {
-  runId: string | null;
-  conversationUid: string | null;
-  mode: string | null;
-  resumedFromSeq: number | null;
+  readonly runId: string | null;
+  readonly conversationUid: string | null;
+  readonly mode: string | null;
+  readonly resumedFromSeq: number | null;
   /** `run_started` 帧携带的宿主扩展字段快照 */
-  runStartedExtra?: Record<string, unknown>;
-  lastSeq: number;
-  status: TurnPhaseStatus;
-  phase: TurnPhase | null;
-  transitions: TransitionRecord[];
-  finishReason: DonePayload["finishReason"] | null;
-  finishReasonDetail: string | null;
-  thinking: ThinkingView;
-  steps: StepCardView[];
-  content: string;
-  cleanContent: string;
-  contentResetReason: string | null;
-  chartPlaceholders: string[];
-  artifactPlaceholders: ArtifactPlaceholder[];
-  chartsById: Record<string, ChartArtifactView>;
-  customArtifactsById: Record<string, CustomArtifactView>;
-  customArtifacts: CustomArtifactView[];
-  contextCompacted: ContextCompactedView | null;
-  evidenceTables: EvidenceTableView[];
-  citations: Array<Record<string, unknown>>;
-  evidenceMeta: Record<string, unknown>;
-  pendingHitl: HitlRequestPayload | null;
-  tasks: Record<string, AsyncTaskRecord>;
-  totalMs: number | null;
-  totalSteps: number | null;
-  usage: Record<string, unknown>;
-  telemetry: Record<string, unknown> | null;
-  error: TurnErrorView | null;
+  readonly runStartedExtra?: Readonly<Record<string, unknown>>;
+  readonly lastSeq: number;
+  readonly status: TurnPhaseStatus;
+  readonly phase: TurnPhase | null;
+  readonly transitions: readonly TransitionRecord[];
+  readonly finishReason: DonePayload["finishReason"] | null;
+  readonly finishReasonDetail: string | null;
+  readonly thinking: ThinkingView;
+  readonly steps: readonly StepCardView[];
+  readonly content: string;
+  readonly cleanContent: string;
+  readonly contentResetReason: string | null;
+  readonly chartPlaceholders: readonly string[];
+  readonly artifactPlaceholders: readonly ArtifactPlaceholder[];
+  readonly chartsById: Readonly<Record<string, ChartArtifactView>>;
+  readonly customArtifactsById: Readonly<Record<string, CustomArtifactView>>;
+  readonly customArtifacts: readonly CustomArtifactView[];
+  readonly contextCompacted: ContextCompactedView | null;
+  readonly evidenceTables: readonly EvidenceTableView[];
+  readonly citations: readonly Readonly<Record<string, unknown>>[];
+  readonly evidenceMeta: Readonly<Record<string, unknown>>;
+  readonly pendingHitl: HitlRequestPayload | null;
+  readonly tasks: Readonly<Record<string, AsyncTaskRecord>>;
+  readonly totalMs: number | null;
+  readonly totalSteps: number | null;
+  readonly usage: DoneUsage;
+  readonly telemetry: Readonly<Record<string, unknown>> | null;
+  readonly error: TurnErrorView | null;
   /** 宿主无侵入式扩展状态槽（不被协议归约覆盖，供业务附加展示元数据） */
-  extra?: Record<string, unknown>;
+  readonly extra?: Readonly<Record<string, unknown>>;
 }
 
 export interface DeliverableDedupeResult {
-  charts: ChartArtifactView[];
-  customArtifacts: CustomArtifactView[];
-  evidenceTables: EvidenceTableView[];
+  readonly charts: readonly ChartArtifactView[];
+  readonly customArtifacts: readonly CustomArtifactView[];
+  readonly evidenceTables: readonly EvidenceTableView[];
 }
 
 export interface HydrateTurnStateOptions {

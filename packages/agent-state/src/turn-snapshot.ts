@@ -4,7 +4,10 @@ import {
   isTurnPhase,
   normalizeTaskStatus,
   type AsyncTaskRecord,
+  type ChartArtifactPayload,
   type DonePayload,
+  type DoneUsage,
+  type EvidenceTablePayload,
   type SnapshotStepRecord,
   type TransitionRecord,
   type TurnSnapshot
@@ -23,39 +26,49 @@ import type {
 /**
  * 归一化图表交付物视图，并对 `option` 与 `metadata` 执行深拷贝与非普通对象过滤。
  */
-export function normalizeChartArtifactView(raw: Record<string, unknown>): ChartArtifactView {
-  const view: ChartArtifactView = {
-    chartId: String(raw.chartId ?? ""),
-    chartType: String(raw.chartType ?? "bar"),
-    title: String(raw.title ?? ""),
-    option: isPlainRecord(raw.option) ? deepClone(raw.option) : {},
-    diagramCode: (raw.diagramCode as string | null | undefined) ?? null
-  };
-  if (raw.caption !== undefined) view.caption = raw.caption as string | null;
-  if (raw.theme !== undefined) view.theme = raw.theme as string | null;
-  if (raw.height !== undefined) view.height = raw.height as number | null;
-  if (raw.aspectRatio !== undefined) view.aspectRatio = raw.aspectRatio as string | null;
-  if (raw.yamlFence !== undefined) view.yamlFence = raw.yamlFence as string | null;
-  // metadata 深拷贝且对称拒绝 null 与数组，避免将数组畸变为 { "0": ... }
-  if (isPlainRecord(raw.metadata)) {
-    view.metadata = deepClone(raw.metadata);
-  }
+export function normalizeChartArtifactView(
+  raw: Readonly<Record<string, unknown>> | ChartArtifactPayload
+): ChartArtifactView {
+  const src: Readonly<Record<string, unknown>> = raw;
+  const view = {
+    chartId: String(src.chartId ?? ""),
+    chartType: String(src.chartType ?? "bar"),
+    title: String(src.title ?? ""),
+    option: isPlainRecord(src.option) ? deepClone(src.option) : {},
+    diagramCode: typeof src.diagramCode === "string" ? src.diagramCode : null,
+    ...(src.caption !== undefined ? { caption: typeof src.caption === "string" ? src.caption : null } : {}),
+    ...(src.theme !== undefined ? { theme: typeof src.theme === "string" ? src.theme : null } : {}),
+    ...(src.height !== undefined ? { height: typeof src.height === "number" ? src.height : null } : {}),
+    ...(src.aspectRatio !== undefined
+      ? { aspectRatio: typeof src.aspectRatio === "string" ? src.aspectRatio : null }
+      : {}),
+    ...(src.yamlFence !== undefined
+      ? { yamlFence: typeof src.yamlFence === "string" ? src.yamlFence : null }
+      : {}),
+    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) } : {})
+  } satisfies ChartArtifactView;
   return view;
 }
 
 /**
  * 归一化证据表视图（对齐 M29a：移除 `scopeCode`/`scopeName`/`exportTicket`，新增 `metadata`）。
  */
-export function normalizeEvidenceTableView(raw: Record<string, unknown>): EvidenceTableView {
+export function normalizeEvidenceTableView(
+  raw: Readonly<Record<string, unknown>> | EvidenceTablePayload
+): EvidenceTableView {
+  const src: Readonly<Record<string, unknown>> = raw;
+  const rows = Array.isArray(src.rows)
+    ? src.rows.map((row) => (Array.isArray(row) || isPlainRecord(row) ? deepClone(row) : row))
+    : [];
   return {
-    tableId: String(raw.tableId ?? ""),
-    title: String(raw.title ?? ""),
-    columns: Array.isArray(raw.columns) ? raw.columns.map(String) : [],
-    rows: Array.isArray(raw.rows) ? deepClone(raw.rows as Array<Record<string, unknown> | unknown[]>) : [],
-    totalRows: Number(raw.totalRows ?? 0),
-    truncated: Boolean(raw.truncated ?? false),
-    maskedColumns: Array.isArray(raw.maskedColumns) ? raw.maskedColumns.map(String) : [],
-    ...(isPlainRecord(raw.metadata) ? { metadata: deepClone(raw.metadata) } : {})
+    tableId: String(src.tableId ?? ""),
+    title: String(src.title ?? ""),
+    columns: Array.isArray(src.columns) ? src.columns.map(String) : [],
+    rows,
+    totalRows: Number(src.totalRows ?? 0),
+    truncated: Boolean(src.truncated ?? false),
+    maskedColumns: Array.isArray(src.maskedColumns) ? src.maskedColumns.map(String) : [],
+    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) } : {})
   };
 }
 
@@ -112,7 +125,7 @@ function resolveHydratedLastSeq(
   if (explicit !== null) {
     return explicit;
   }
-  const snapRecord = snapshot as unknown as Record<string, unknown>;
+  const snapRecord = snapshot as unknown as Readonly<Record<string, unknown>>;
   const snapSeq = toNonNegativeInt(snapRecord.lastSeq);
   if (snapSeq !== null) {
     return snapSeq;
@@ -138,7 +151,7 @@ export function hydrateTurnState(
   for (const ch of snapshot.charts ?? []) {
     const cid = String(ch.chartId ?? "");
     if (!cid) continue;
-    chartsById[cid] = normalizeChartArtifactView(ch as Record<string, unknown>);
+    chartsById[cid] = normalizeChartArtifactView(ch);
   }
 
   const customArtifactsById: Record<string, CustomArtifactView> = {};
@@ -157,7 +170,7 @@ export function hydrateTurnState(
   }
 
   const evidenceTables: EvidenceTableView[] = (snapshot.evidenceTables ?? []).map((tbl) =>
-    normalizeEvidenceTableView(tbl as Record<string, unknown>)
+    normalizeEvidenceTableView(tbl)
   );
 
   const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => {
@@ -223,8 +236,8 @@ export function hydrateTurnState(
 
   const rawContent = snapshot.content ?? "";
   const cleanContent = snapshot.cleanContent ?? rawContent;
-  const errObj = snapshot.error as Record<string, unknown> | null | undefined;
-  const ctxCmp = snapshot.contextCompacted as Record<string, unknown> | null | undefined;
+  const errObj = snapshot.error;
+  const ctxCmp = snapshot.contextCompacted;
   const resolvedPhase =
     snapshot.phase && isTurnPhase(snapshot.phase) ? snapshot.phase : null;
 
@@ -254,7 +267,7 @@ export function hydrateTurnState(
     chartsById,
     customArtifactsById,
     customArtifacts,
-    contextCompacted: ctxCmp
+    contextCompacted: isPlainRecord(ctxCmp)
       ? {
           beforeTokens: Number(ctxCmp.beforeTokens ?? 0),
           afterTokens: Number(ctxCmp.afterTokens ?? 0),
@@ -268,9 +281,9 @@ export function hydrateTurnState(
     tasks,
     totalMs: snapshot.totalMs ?? null,
     totalSteps: snapshot.totalSteps ?? null,
-    usage: isPlainRecord(snapshot.usage) ? deepClone(snapshot.usage) : {},
+    usage: isPlainRecord(snapshot.usage) ? (deepClone(snapshot.usage) as DoneUsage) : {},
     telemetry: isPlainRecord(snapshot.telemetry) ? deepClone(snapshot.telemetry) : null,
-    error: errObj
+    error: isPlainRecord(errObj)
       ? {
           errorCode: String(errObj.errorCode ?? "ERROR"),
           message: String(errObj.message ?? ""),

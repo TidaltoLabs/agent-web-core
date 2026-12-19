@@ -122,12 +122,25 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     expect(st.status).toBe("awaiting_hitl");
     expect(st.pendingHitl?.requestId).toBe("req_approve");
 
-    const errState = reduceTurnFrame(
+    // M34a 终态单调保护：已进入 parked_hitl 终态后收到迟到 error 帧保持 awaiting_hitl 不被覆写
+    const errAfterHitl = reduceTurnFrame(
       st,
       makeFrame("error", { seq: 4, errorCode: "UPSTREAM_500", message: "服务暂不可用", retryable: true })
     );
-    expect(errState.status).toBe("error");
-    expect(errState.error?.retryable).toBe(true);
+    expect(errAfterHitl.status).toBe("awaiting_hitl");
+    expect(errAfterHitl.phase).toBe("parked_hitl");
+    expect(errAfterHitl.error).toBeNull();
+
+    // 非终态下收到 error 帧正常落入 error / failed
+    let activeErr = createInitialTurnState();
+    activeErr = reduceTurnFrame(activeErr, makeFrame("run_started", { seq: 1, runId: "r_err", conversationUid: "c2", mode: "default" }));
+    activeErr = reduceTurnFrame(
+      activeErr,
+      makeFrame("error", { seq: 2, errorCode: "UPSTREAM_500", message: "服务暂不可用", retryable: true })
+    );
+    expect(activeErr.status).toBe("error");
+    expect(activeErr.phase).toBe("failed");
+    expect(activeErr.error?.retryable).toBe(true);
   });
 
   it("TaskBoardController 实时融合 async_task 事件与 REST 快照/取消", async () => {
@@ -734,20 +747,30 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
 
     st = reduceTurnFrame(
       st,
-      makeFrame("phase_changed", { seq: 3, fromPhase: "ingress", toPhase: "reconcile", reason: "step_1", step: 1, timestampMs: 10 })
+      makeFrame("phase_changed", { seq: 3, fromPhase: "ingress", toPhase: "route", reason: "step_1", step: 1, timestampMs: 10 })
     );
     st = reduceTurnFrame(
       st,
-      makeFrame("phase_changed", { seq: 4, fromPhase: "reconcile", toPhase: "done", reason: "stop", step: 1, timestampMs: 20 })
+      makeFrame("phase_changed", { seq: 4, fromPhase: "route", toPhase: "reconcile", reason: "step_1", step: 1, timestampMs: 12 })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", { seq: 5, fromPhase: "reconcile", toPhase: "finalize", reason: "prep", step: 1, timestampMs: 15 })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", { seq: 6, fromPhase: "finalize", toPhase: "done", reason: "stop", step: 1, timestampMs: 20 })
     );
     const sampleTransitions = [
-      { fromPhase: "ingress" as const, toPhase: "reconcile" as const, reason: "step_1", step: 1, timestampMs: 10 },
-      { fromPhase: "reconcile" as const, toPhase: "done" as const, reason: "stop", step: 1, timestampMs: 20 }
+      { fromPhase: "ingress" as const, toPhase: "route" as const, reason: "step_1", step: 1, timestampMs: 10 },
+      { fromPhase: "route" as const, toPhase: "reconcile" as const, reason: "step_1", step: 1, timestampMs: 12 },
+      { fromPhase: "reconcile" as const, toPhase: "finalize" as const, reason: "prep", step: 1, timestampMs: 15 },
+      { fromPhase: "finalize" as const, toPhase: "done" as const, reason: "stop", step: 1, timestampMs: 20 }
     ];
     st = reduceTurnFrame(
       st,
       makeFrame("done", {
-        seq: 5,
+        seq: 7,
         finishReason: "stop",
         usage: {}
       })
@@ -796,6 +819,39 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
       makeFrame("phase_changed", {
         seq: 2,
         fromPhase: "ingress",
+        toPhase: "route",
+        reason: "route",
+        step: 0,
+        timestampMs: 50
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", {
+        seq: 3,
+        fromPhase: "route",
+        toPhase: "reconcile",
+        reason: "reconcile",
+        step: 0,
+        timestampMs: 60
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", {
+        seq: 4,
+        fromPhase: "reconcile",
+        toPhase: "call_llm",
+        reason: "llm",
+        step: 1,
+        timestampMs: 80
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", {
+        seq: 5,
+        fromPhase: "call_llm",
         toPhase: "act_tools",
         reason: "tool",
         step: 1,
@@ -805,16 +861,16 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     st = reduceTurnFrame(
       st,
       makeFrame("run_started", {
-        seq: 3,
+        seq: 6,
         runId: "r_rc2",
         conversationUid: "c_rc2",
         mode: "bi",
-        resumedFromSeq: 2,
+        resumedFromSeq: 5,
         region: "cn-east"
       } as never)
     );
     expect(st.phase).toBe("act_tools");
-    expect(st.transitions).toHaveLength(1);
+    expect(st.transitions).toHaveLength(4);
     expect(st.runStartedExtra).toEqual({ tenantTag: "alpha", region: "cn-east" });
 
     // 空态收到 chart 帧应切到 streaming
@@ -833,11 +889,11 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     // 已落定终态后收到迟到同 runId 的 run_started 应保持终态，不回退 streaming
     const finished = reduceTurnFrame(
       st,
-      makeFrame("done", { seq: 4, finishReason: "stop", usage: {} })
+      makeFrame("done", { seq: 7, finishReason: "stop", usage: {} })
     );
     const lateStarted = reduceTurnFrame(
       finished,
-      makeFrame("run_started", { seq: 5, runId: "r_rc2", conversationUid: "c_rc2", mode: "bi" })
+      makeFrame("run_started", { seq: 8, runId: "r_rc2", conversationUid: "c_rc2", mode: "bi" })
     );
     expect(lateStarted.status).toBe("completed");
     expect(lateStarted.phase).toBe("done");

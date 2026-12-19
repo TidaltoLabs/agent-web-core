@@ -192,10 +192,18 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect(state.steps[0]?.toolCallId).toBe("tc_1");
     expect(state.steps[0]?.parentStepId).toBe("p_0");
 
-    // 仅由第 19 类 phase_changed 推进至 act_tools
+    // 仅由合法的 phase_changed 链推进至 act_tools
     state = reduceTurnFrame(
       state,
-      makeFrame("phase_changed", { seq: 3.5, fromPhase: "route", toPhase: "act_tools", step: 1 })
+      makeFrame("phase_changed", { seq: 4, fromPhase: "route", toPhase: "reconcile", step: 1 })
+    );
+    state = reduceTurnFrame(
+      state,
+      makeFrame("phase_changed", { seq: 5, fromPhase: "reconcile", toPhase: "call_llm", step: 1 })
+    );
+    state = reduceTurnFrame(
+      state,
+      makeFrame("phase_changed", { seq: 6, fromPhase: "call_llm", toPhase: "act_tools", step: 1 })
     );
     expect(state.phase).toBe("act_tools");
     expect(getTurnPhaseCategory(state.phase)).toBe("executing");
@@ -203,11 +211,11 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     // 先结束一次再同名 step_start 重入，旧终态字段必须清零
     state = reduceTurnFrame(
       state,
-      makeFrame("step_end", { seq: 4, stepId: "s1", status: "error", latencyMs: 88, errorCode: "OLD_ERR" })
+      makeFrame("step_end", { seq: 7, stepId: "s1", status: "error", latencyMs: 88, errorCode: "OLD_ERR" })
     );
     state = reduceTurnFrame(
       state,
-      makeFrame("step_start", { seq: 5, stepId: "s1", toolName: "query", title: "重试查数" })
+      makeFrame("step_start", { seq: 8, stepId: "s1", toolName: "query", title: "重试查数" })
     );
     expect(state.steps[0]?.status).toBe("running");
     expect(state.steps[0]?.errorCode).toBeNull();
@@ -217,7 +225,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     state = reduceTurnFrame(
       state,
       makeFrame("subagent_step", {
-        seq: 6,
+        seq: 9,
         parentStepId: "s1",
         stepId: "sub1",
         subagentId: "sa_1",
@@ -231,7 +239,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     state = reduceTurnFrame(
       state,
       makeFrame("hitl_request", {
-        seq: 7,
+        seq: 10,
         requestId: "req_h1",
         kind: "form",
         prompt: "请确认",
@@ -249,7 +257,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     state = reduceTurnFrame(
       state,
       makeFrame("done", {
-        seq: 8,
+        seq: 11,
         finishReason: "stop",
         usage: {},
         telemetry: {
@@ -260,9 +268,9 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     );
     expect(state.phase).toBe("done");
     expect(getTurnPhaseCategory(state.phase)).toBe("terminal");
-    expect(state.transitions).toHaveLength(2);
+    expect(state.transitions).toHaveLength(4);
     expect(state.transitions[0]?.toPhase).toBe("route");
-    expect(state.transitions[1]?.toPhase).toBe("act_tools");
+    expect(state.transitions[3]?.toPhase).toBe("act_tools");
     expect(state.steps[0]?.status).toBe("warn");
     expect(state.steps[0]?.subagentSteps[0]?.status).toBe("warn");
     expect(state.extra?.hostTag).toBe("custom-slot");
@@ -270,7 +278,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     // 终态后迟到的 phase_changed 必须被忽略
     const afterLate = reduceTurnFrame(
       state,
-      makeFrame("phase_changed", { seq: 9, fromPhase: "done", toPhase: "call_llm", step: 2 })
+      makeFrame("phase_changed", { seq: 12, fromPhase: "done", toPhase: "call_llm", step: 2 })
     );
     expect(afterLate.phase).toBe("done");
 
@@ -294,7 +302,7 @@ describe("M07 (1.0.0-beta.4) agent-client 与 agent-state 加固验证", () => {
     expect(revRes).toEqual({
       requestId: "req_h1",
       selectedOptionId: "",
-      approved: true,
+      approved: false,
       action: "revise",
       customInput: "我要改时间范围"
     });

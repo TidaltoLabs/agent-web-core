@@ -16,7 +16,11 @@ import {
   type HydrateTurnStateOptions,
   type TurnViewState
 } from "./turn-reducer.js";
-import { buildSafeHitlResolution } from "./hitl-form.js";
+import {
+  buildSafeHitlResolution,
+  extractTrustedApprovalMeta,
+  stripProtectedHitlKeys
+} from "./hitl-form.js";
 
 export type TurnStateListener = (state: TurnViewState) => void;
 
@@ -157,12 +161,14 @@ export class TurnController {
 
   /**
    * 根据当前挂起的 HITL 请求与用户选项或自定义自由文本输入构造标准确认回执（显式输出 HitlAction）。
+   * 对用户传入的 `payload`（含 `payload.values`）执行受保护键剥离防注入；当 `kind === "approval"` 且
+   * `action === "confirm"` 时严格仅注入服务端受信的顶层 `toolName` 与 `argumentsHash` 以维持服务端审批闭环。
    */
   buildHitlResolution(
     selectedOptionId: string,
     approved?: boolean,
     payload?: Record<string, unknown>,
-    options?: { action?: HitlAction; customInput?: string | null }
+    options?: { action?: HitlAction; customInput?: string | null; extraProtectedKeys?: ReadonlyArray<string> }
   ): HitlResolution | null {
     const pending = this.state.pendingHitl;
     if (!pending) {
@@ -170,15 +176,38 @@ export class TurnController {
     }
     const resolvedAction: HitlAction =
       options?.action ?? (approved === false ? "cancel" : "confirm");
-    const resolvedApproved =
-      resolvedAction === "cancel" ? false : (approved ?? true);
+    // 与后端 schemas.py 100% 对齐：cancel/revise 默认且强制 approved: false，confirm 为 approved: true
+    const resolvedApproved = resolvedAction === "confirm";
+    let safePayload: Record<string, unknown> | undefined;
+    if (payload !== undefined) {
+      const cleanedTop = stripProtectedHitlKeys(payload, pending, options?.extraProtectedKeys);
+      if (cleanedTop.values && typeof cleanedTop.values === "object" && !Array.isArray(cleanedTop.values)) {
+        cleanedTop.values = stripProtectedHitlKeys(
+          cleanedTop.values as Record<string, unknown>,
+          pending,
+          options?.extraProtectedKeys
+        );
+      }
+      if (pending.kind === "approval" && resolvedAction === "confirm") {
+        // 严格仅信任服务端下发的 request.metadata，严禁回退采纳调用方传入的 toolName / argumentsHash
+        const trusted = extractTrustedApprovalMeta(pending);
+        if (trusted.toolName !== undefined) cleanedTop.toolName = trusted.toolName;
+        if (trusted.argumentsHash !== undefined) cleanedTop.argumentsHash = trusted.argumentsHash;
+      }
+      safePayload = cleanedTop;
+    } else if (pending.kind === "approval" && resolvedAction === "confirm") {
+      const trusted = extractTrustedApprovalMeta(pending);
+      if (Object.keys(trusted).length > 0) {
+        safePayload = { ...trusted };
+      }
+    }
     return {
       requestId: pending.requestId,
       selectedOptionId,
       approved: resolvedApproved,
       action: resolvedAction,
       ...(options?.customInput !== undefined ? { customInput: options.customInput } : {}),
-      ...(payload !== undefined ? { payload } : {})
+      ...(safePayload !== undefined ? { payload: safePayload } : {})
     };
   }
 

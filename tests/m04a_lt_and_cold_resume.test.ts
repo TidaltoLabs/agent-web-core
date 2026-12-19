@@ -41,6 +41,16 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
       makeFrame("phase_changed", {
         seq: 3,
         fromPhase: "route",
+        toPhase: "reconcile",
+        step: 1,
+        reason: "reconcile_start"
+      })
+    );
+    st = reduceTurnFrame(
+      st,
+      makeFrame("phase_changed", {
+        seq: 4,
+        fromPhase: "reconcile",
         toPhase: "synthesis",
         step: 2,
         reason: "budget_exhausted"
@@ -50,7 +60,7 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     st = reduceTurnFrame(
       st,
       makeFrame("phase_changed", {
-        seq: 4,
+        seq: 5,
         fromPhase: "reconcile",
         toPhase: "call_llm",
         step: 1,
@@ -59,13 +69,13 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
       })
     );
     expect(st.phase).toBe("synthesis");
-    expect(st.transitions).toHaveLength(2);
+    expect(st.transitions).toHaveLength(3);
 
     // 孤儿 step_retry 自动创建步骤卡
     st = reduceTurnFrame(
       st,
       makeFrame("step_retry", {
-        seq: 5,
+        seq: 6,
         stepId: "orphan_s1",
         attempt: 1,
         maxAttempts: 3,
@@ -76,8 +86,8 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     expect(st.steps[0]?.retries).toHaveLength(1);
 
     // content_reset 记录 reason
-    st = reduceTurnFrame(st, makeFrame("content_delta", { seq: 6, delta: "draft" }));
-    st = reduceTurnFrame(st, makeFrame("content_reset", { seq: 7, reason: "exit_gate_rewrite" }));
+    st = reduceTurnFrame(st, makeFrame("content_delta", { seq: 7, delta: "draft" }));
+    st = reduceTurnFrame(st, makeFrame("content_reset", { seq: 8, reason: "exit_gate_rewrite" }));
     expect(st.contentResetReason).toBe("exit_gate_rewrite");
     expect(st.content).toBe("");
 
@@ -85,14 +95,14 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     st = reduceTurnFrame(
       st,
       makeFrame("done", {
-        seq: 8,
+        seq: 9,
         finishReason: "stop",
         usage: {},
         telemetry: { phase: "done" }
       })
     );
     expect(st.phase).toBe("done");
-    expect(st.transitions).toHaveLength(2);
+    expect(st.transitions).toHaveLength(3);
   });
 
   it("hydrateTurnState 保留合法空串 cleanContent=\"\"、归一化任务状态并深拷贝隔离嵌套对象", () => {
@@ -342,8 +352,8 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     expect(endSeq).toBe(3);
     expect(reconnectAttempts).toEqual([1, 2]);
 
-    // 2. SessionStorageSeqStore 坏 JSON 仅删除单键不锁死 fallbackActive，写异常降级时保留已同步检查点
-    const kv = new Map<string, string>([["bad:run:r_corrupt", "{bad-json"]]);
+    // 2. SessionStorageSeqStore 单 key 坏 JSON 清理恢复，写异常降级时保留已同步检查点
+    const kv = new Map<string, string>([["bad:state", "{bad-json"]]);
     let failWrites = false;
     const memStorage = {
       getItem: (k: string) => kv.get(k) ?? null,
@@ -357,19 +367,21 @@ describe("M04a agent-web-core 1.0.0-beta.2 实时 LT 归约与冷启动续流", 
     };
     const ck = new SessionStorageSeqStore("bad:", memStorage);
     expect(ck.getRunCheckpoint("r_corrupt")).toBeNull();
-    expect(kv.has("bad:run:r_corrupt")).toBe(false);
+    expect(kv.has("bad:state")).toBe(false);
     ck.saveRunCheckpoint({ conversationUid: "c1", runId: "r_live", lastSeq: 7, updatedAt: 100 });
-    expect(kv.has("bad:run:r_live")).toBe(true);
+    expect(kv.has("bad:state")).toBe(true);
     failWrites = true;
     ck.saveRunCheckpoint({ conversationUid: "c2", runId: "r2", lastSeq: 9, updatedAt: 200 });
     expect(ck.getRunCheckpoint("r_live")?.lastSeq).toBe(7);
 
     // 3. step 帧不将 exit_gate/synthesis/finalize 倒退回 act_tools
     let v = createInitialTurnState();
-    v = reduceTurnFrame(v, makeFrame("phase_changed", { seq: 1, fromPhase: "ingress", toPhase: "synthesis", step: 2 }));
+    v = reduceTurnFrame(v, makeFrame("phase_changed", { seq: 1, fromPhase: "ingress", toPhase: "route", step: 0 }));
+    v = reduceTurnFrame(v, makeFrame("phase_changed", { seq: 2, fromPhase: "route", toPhase: "reconcile", step: 1 }));
+    v = reduceTurnFrame(v, makeFrame("phase_changed", { seq: 3, fromPhase: "reconcile", toPhase: "synthesis", step: 2 }));
     v = reduceTurnFrame(
       v,
-      makeFrame("step_end", { seq: 2, stepId: "s_late", status: "ok", latencyMs: 5 })
+      makeFrame("step_end", { seq: 4, stepId: "s_late", status: "ok", latencyMs: 5 })
     );
     expect(v.phase).toBe("synthesis");
 
