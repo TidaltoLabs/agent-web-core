@@ -266,7 +266,7 @@ export class ConversationSessionController {
   }
 
   async loadConversations(params?: { mode?: string; groupName?: string; limit?: number; offset?: number }): Promise<ConversationSummary[]> {
-    if (this.disposed) return [];
+    if (this.disposed || !this.conversationsEnabled) return [];
     const epoch = ++this.listEpoch;
     this.patchState({ loadingConversations: true, error: null });
     try {
@@ -283,6 +283,9 @@ export class ConversationSessionController {
   }
 
   async createConversation(req: CreateConversationRequest = {}): Promise<ConversationSummary> {
+    if (!this.conversationsEnabled) {
+      throw new Error("当前运行模式未启用会话存储（conversationsEnabled=false）");
+    }
     const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     const created = await this.client.createConversation({
@@ -310,6 +313,7 @@ export class ConversationSessionController {
   }
 
   async deleteConversation(conversationUid: string): Promise<boolean> {
+    if (!this.conversationsEnabled) return false;
     const res = await this.client.deleteConversation(conversationUid);
     if (this.disposed || !res.deleted) return res.deleted;
     const nextConvs = this.state.conversations.filter((c) => c.conversationUid !== conversationUid);
