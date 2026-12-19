@@ -980,6 +980,26 @@ describe("TurnController 与 TaskBoardController 状态机", () => {
     const rehydrated = hydrateTurnState(snap);
     expect(rehydrated.chartsById.ch_meta).toEqual(view);
 
+    // 对齐 markdown-echarts-py 规范类型：height 为 CSS 字符串、aspectRatio 为正数比例、保留 echartsTheme
+    const stEcharts = reduceTurnFrame(
+      createInitialTurnState(),
+      makeFrame("chart", {
+        seq: 1,
+        chartId: "ch_ec",
+        chartType: "line",
+        title: "趋势图",
+        option: { series: [] },
+        echartsTheme: "tidalto-dark",
+        height: "360px",
+        aspectRatio: 1.6
+      } as never)
+    );
+    const ecView = stEcharts.chartsById.ch_ec!;
+    expect(ecView.echartsTheme).toBe("tidalto-dark");
+    expect(ecView.height).toBe("360px");
+    expect(ecView.aspectRatio).toBe(1.6);
+    expect(hydrateTurnState(dehydrateTurnState(stEcharts)).chartsById.ch_ec).toEqual(ecView);
+
     // 验证 metadata 为数组或 null 时对称过滤（不畸变为 { "0": ... } 或 {}）
     const stInvalidMeta = reduceTurnFrame(
       createInitialTurnState(),

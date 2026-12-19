@@ -38,9 +38,19 @@ export function normalizeChartArtifactView(
     diagramCode: typeof src.diagramCode === "string" ? src.diagramCode : null,
     ...(src.caption !== undefined ? { caption: typeof src.caption === "string" ? src.caption : null } : {}),
     ...(src.theme !== undefined ? { theme: typeof src.theme === "string" ? src.theme : null } : {}),
-    ...(src.height !== undefined ? { height: typeof src.height === "number" ? src.height : null } : {}),
+    ...(src.echartsTheme !== undefined
+      ? { echartsTheme: typeof src.echartsTheme === "string" ? src.echartsTheme : null }
+      : {}),
+    ...(src.height !== undefined
+      ? { height: typeof src.height === "string" || typeof src.height === "number" ? src.height : null }
+      : {}),
     ...(src.aspectRatio !== undefined
-      ? { aspectRatio: typeof src.aspectRatio === "string" ? src.aspectRatio : null }
+      ? {
+          aspectRatio:
+            typeof src.aspectRatio === "number" || typeof src.aspectRatio === "string"
+              ? src.aspectRatio
+              : null
+        }
       : {}),
     ...(src.yamlFence !== undefined
       ? { yamlFence: typeof src.yamlFence === "string" ? src.yamlFence : null }
@@ -368,6 +378,7 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
       ...(c.diagramCode !== undefined ? { diagramCode: c.diagramCode } : {}),
       ...(c.caption !== undefined ? { caption: c.caption } : {}),
       ...(c.theme !== undefined ? { theme: c.theme } : {}),
+      ...(c.echartsTheme !== undefined ? { echartsTheme: c.echartsTheme } : {}),
       ...(c.height !== undefined ? { height: c.height } : {}),
       ...(c.aspectRatio !== undefined ? { aspectRatio: c.aspectRatio } : {}),
       ...(c.yamlFence !== undefined ? { yamlFence: c.yamlFence } : {}),

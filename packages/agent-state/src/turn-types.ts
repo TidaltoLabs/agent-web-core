@@ -99,8 +99,12 @@ export interface ChartArtifactView {
   readonly diagramCode?: string | null;
   readonly caption?: string | null;
   readonly theme?: string | null;
-  readonly height?: number | null;
-  readonly aspectRatio?: string | null;
+  /** ECharts 主题名称（对齐 `markdown-echarts-py` 透传，避免丢失主题配置）。 */
+  readonly echartsTheme?: string | null;
+  /** 图表高度：首选 `markdown-echarts-py` CSS 长度字符串（如 `"360px"`），兼容历史数字像素。 */
+  readonly height?: string | number | null;
+  /** 图表宽高比：首选 `markdown-echarts-py` 正数比例（如 `1.6`），兼容历史 `"16:9"` 字符串。 */
+  readonly aspectRatio?: number | string | null;
   readonly yamlFence?: string | null;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }

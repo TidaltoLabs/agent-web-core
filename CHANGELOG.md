@@ -17,6 +17,7 @@
   - 公开通用受鉴权方法 `request()`、`requestJson<T>()`（兼容 HTTP `204`/`205` 与空体直接返回 `undefined`，JSON 解析失败抛出 `INVALID_JSON_RESPONSE`）与 `requestBlob()`；
   - `SeqCheckpointStore` 扩展可选 `flush()` / `dispose()`，导出 `StorageLike`、`MemorySeqStoreOptions`、`SessionStorageSeqStoreOptions`；`MemorySeqCheckpointStore` 与 `SessionStorageSeqStore` 支持容量淘汰、内部 `_savedAt` TTL、Leading+Trailing 按 `runId` 节流、同会话旧 `runId` 孤儿清理及 `${prefix}__index__` 索引。
 - **`@tidaltolabs/agent-state`**：
+  - 对齐 `markdown-echarts-py` 规范：`ChartArtifactView` 新增 `echartsTheme?: string | null`，并将 `height` / `aspectRatio` 扩展兼容为 `string | number | null` / `number | string | null`（`turn-snapshot.ts` 往返无损保留）；
   - `turn-reducer.ts` 拆分为 `turn-types.ts`、`turn-clone.ts`（Vue 3 `Proxy` 安全深拷贝，防循环引用与 `__proto__` 污染）、`turn-snapshot.ts` 与 `turn-reducer.ts`（保持原导入路径 100% 兼容）；
   - `hydrateTurnState` 与 `TurnController.hydrate` 新增可选 `HydrateTurnStateOptions | number` 参数，按显式值 > `snapshot.lastSeq` > `snapshot.telemetry?.lastSeq` > `0` 保留真实 `lastSeq`；
   - `TaskBoardController` 新增 `ghostGraceRefreshes`（默认 `1`）与 `dispose()`；
