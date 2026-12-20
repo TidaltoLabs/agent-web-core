@@ -1,6 +1,6 @@
 {
   "name": "@tidaltolabs/agent-state",
-  "version": "1.1.0-rc.1",
+  "version": "1.1.0-rc.2",
   "description": "零 UI 框架依赖的 TurnViewState 19 类事件归约器、合帧控制器、状态机轨迹追踪、卡片折叠控制器与异步任务看板状态机",
   "license": "Apache-2.0",
   "author": "TidaltoLabs",
@@ -49,7 +49,7 @@
   },
   "dependencies": {
     "@tidaltolabs/agent-client": "workspace:*",
-    "@tidaltolabs/agent-protocol": "^1.1.0-rc.1"
+    "@tidaltolabs/agent-protocol": "^1.1.0-rc.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

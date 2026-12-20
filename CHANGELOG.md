@@ -2,6 +2,12 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.1.0-rc.2] - 2026-12-20
+
+### 新增与对齐
+- **`@tidaltolabs/agent-state`**：`EvidenceTableView` 与 `normalizeEvidenceTableView` 增加可选默认泛型 `<TMeta extends Record<string, unknown> = Record<string, unknown>>`（`metadata?: Readonly<TMeta>`），对齐 `@tidaltolabs/agent-protocol@1.1.0-rc.2` 的 `EvidenceTablePayload<TMeta>` 并保持无泛型消费 100% 兼容。
+- **版本锁步与契约验证**：`@tidaltolabs/agent-client`、`@tidaltolabs/agent-state` 与工作区根包锁步升版至 `1.1.0-rc.2`，`@tidaltolabs/agent-protocol` 依赖边界统一升级为 `^1.1.0-rc.2`；补充 `EvidenceTableView<TMeta>` 泛型与默认消费及 `HitlResolution` 对称性测试。
+
 ## [1.1.0-rc.1] - 2026-12-19
 
 ### 破坏性变更

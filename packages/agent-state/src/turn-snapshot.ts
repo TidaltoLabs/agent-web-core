@@ -61,12 +61,14 @@ export function normalizeChartArtifactView(
 }
 
 /**
- * 归一化证据表视图（对齐 M29a：移除 `scopeCode`/`scopeName`/`exportTicket`，新增 `metadata`）。
+ * 归一化证据表视图（对齐 M29a 与 `EvidenceTablePayload<TMeta>`：移除 `scopeCode`/`scopeName`/`exportTicket`，支持可选 `TMeta` 泛型）。
  */
-export function normalizeEvidenceTableView(
-  raw: Readonly<Record<string, unknown>> | EvidenceTablePayload
-): EvidenceTableView {
-  const src: Readonly<Record<string, unknown>> = raw;
+export function normalizeEvidenceTableView<
+  TMeta extends Record<string, unknown> = Record<string, unknown>
+>(
+  raw: Readonly<Record<string, unknown>> | EvidenceTablePayload<TMeta>
+): EvidenceTableView<TMeta> {
+  const src = raw as Readonly<Record<string, unknown>>;
   const rows = Array.isArray(src.rows)
     ? src.rows.map((row) => (Array.isArray(row) || isPlainRecord(row) ? deepClone(row) : row))
     : [];
@@ -78,7 +80,7 @@ export function normalizeEvidenceTableView(
     totalRows: Number(src.totalRows ?? 0),
     truncated: Boolean(src.truncated ?? false),
     maskedColumns: Array.isArray(src.maskedColumns) ? src.maskedColumns.map(String) : [],
-    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) } : {})
+    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) as Readonly<TMeta> } : {})
   };
 }
 

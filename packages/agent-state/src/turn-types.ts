@@ -118,7 +118,10 @@ export interface CustomArtifactView {
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
-export interface EvidenceTableView {
+/**
+ * 证据表视图（对齐 `@tidaltolabs/agent-protocol` 的 `EvidenceTablePayload<TMeta>`，支持可选元数据泛型）。
+ */
+export interface EvidenceTableView<TMeta extends Record<string, unknown> = Record<string, unknown>> {
   readonly tableId: string;
   readonly title: string;
   readonly columns: readonly string[];
@@ -126,7 +129,7 @@ export interface EvidenceTableView {
   readonly totalRows: number;
   readonly truncated: boolean;
   readonly maskedColumns?: readonly string[];
-  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly metadata?: Readonly<TMeta>;
 }
 
 export interface TurnErrorView {
