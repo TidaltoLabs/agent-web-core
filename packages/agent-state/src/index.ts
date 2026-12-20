@@ -63,4 +63,8 @@ export {
   type TurnPhaseStatus,
   type TurnViewState
 } from "./turn-reducer.js";
+export {
+  normalizeChartArtifactView,
+  normalizeEvidenceTableView
+} from "./turn-snapshot.js";
 export type { HitlAction, HitlResolution, TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";

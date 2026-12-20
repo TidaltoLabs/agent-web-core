@@ -2,6 +2,12 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.1.0-rc.3] - 2026-12-20
+
+### 修复与对齐
+- **`@tidaltolabs/agent-state`**：在根入口 `packages/agent-state/src/index.ts` 补齐 `normalizeEvidenceTableView` 与 `normalizeChartArtifactView` 顶层导出，支持消费端直接从 `@tidaltolabs/agent-state` 导入调用，并补充根入口泛型类型与深拷贝隔离单测。
+- **版本锁步与契约对齐**：`@tidaltolabs/agent-client`、`@tidaltolabs/agent-state` 与工作区根包锁步升版至 `1.1.0-rc.3`，`@tidaltolabs/agent-protocol` 依赖边界统一升级为 `^1.1.0-rc.3`。
+
 ## [1.1.0-rc.2] - 2026-12-20
 
 ### 新增与对齐

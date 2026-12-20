@@ -11,9 +11,12 @@ import {
   dedupeTurnDeliverables,
   dehydrateTurnState,
   hydrateTurnState,
+  normalizeChartArtifactView as normalizeChartArtifactViewFromRoot,
+  normalizeEvidenceTableView as normalizeEvidenceTableViewFromRoot,
   reduceTurnFrame,
+  type ChartArtifactView,
   type EvidenceTableView
-} from "../packages/agent-state/src/index.js";
+} from "@tidaltolabs/agent-state";
 import { normalizeEvidenceTableView } from "../packages/agent-state/src/turn-snapshot.js";
 
 /** 自定义证据表元数据示例（满足 `Record<string, unknown>` 约束）。 */
@@ -124,5 +127,59 @@ describe("1.1.0-rc.2 EvidenceTableView 可选泛型与 HITL 对称性", () => {
     expect(
       ctrl.buildHitlResolution("revise", true, undefined, { action: "revise" })?.approved
     ).not.toBe(true);
+  });
+
+  it("支持从 @tidaltolabs/agent-state 根入口直接导入 normalizeEvidenceTableView 与 normalizeChartArtifactView", () => {
+    const rawTable = {
+      seq: 1,
+      tableId: "tbl_root",
+      title: "根入口导出证据表",
+      columns: ["dept", "amount"],
+      rows: [{ dept: "Platform", amount: 42 }],
+      totalRows: 1,
+      truncated: false,
+      maskedColumns: [],
+      metadata: {
+        scopeCode: "platform_q4",
+        exportTicket: "tk_root_01",
+        rowLimit: 200
+      }
+    };
+    const rootTableView = normalizeEvidenceTableViewFromRoot<CustomTableMeta>(rawTable);
+    expectTypeOf(rootTableView).toEqualTypeOf<EvidenceTableView<CustomTableMeta>>();
+    expectTypeOf(rootTableView.metadata).toEqualTypeOf<Readonly<CustomTableMeta> | undefined>();
+    expect(rootTableView.tableId).toBe("tbl_root");
+    expect(rootTableView.metadata?.scopeCode).toBe("platform_q4");
+    expect(rootTableView.metadata?.rowLimit).toBe(200);
+
+    // 验证根入口归一化函数对 metadata 进行深拷贝隔离
+    rawTable.metadata.scopeCode = "mutated_root";
+    expect(rootTableView.metadata?.scopeCode).toBe("platform_q4");
+
+    const rawChart = {
+      chartId: "ch_root",
+      chartType: "line",
+      title: "根入口导出图表",
+      option: { series: [{ type: "line", data: [1, 2, 3] }] },
+      caption: "季度趋势",
+      echartsTheme: "dark",
+      height: 360,
+      aspectRatio: "16/9",
+      metadata: { source: "bi" }
+    };
+    const rootChartView = normalizeChartArtifactViewFromRoot(rawChart);
+    expectTypeOf(rootChartView).toEqualTypeOf<ChartArtifactView>();
+    expect(rootChartView.chartId).toBe("ch_root");
+    expect(rootChartView.chartType).toBe("line");
+    expect(rootChartView.echartsTheme).toBe("dark");
+    expect(rootChartView.height).toBe(360);
+    expect(rootChartView.aspectRatio).toBe("16/9");
+    expect(rootChartView.metadata).toEqual({ source: "bi" });
+
+    // 验证图表 option 与 metadata 的深拷贝隔离
+    rawChart.option.series[0].data.push(99);
+    rawChart.metadata.source = "mutated";
+    expect((rootChartView.option.series as Array<{ data: number[] }>)[0]?.data).toEqual([1, 2, 3]);
+    expect(rootChartView.metadata).toEqual({ source: "bi" });
   });
 });
