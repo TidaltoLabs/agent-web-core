@@ -24,7 +24,8 @@ import {
   normalizeChartArtifactView,
   normalizeEvidenceTableView,
   normalizeTransitions,
-  readDualField
+  readDualField,
+  type LegacyMetadataKeyOptions
 } from "./turn-snapshot.js";
 import type { PersistedNormalizeOptions, TurnViewState } from "./turn-types.js";
 
@@ -197,7 +198,8 @@ function normalizeStepRecord(
 function normalizeCustomArtifactRecord(
   raw: Readonly<Record<string, unknown>>,
   acceptSnakeCase: boolean,
-  legacyMetadataFields: "auto" | readonly string[] | false
+  legacyMetadataFields: "auto" | readonly string[] | false,
+  keyOptions?: LegacyMetadataKeyOptions
 ): CustomArtifactRecord {
   const artifactId = readDualField(raw, "artifactId", "artifact_id", acceptSnakeCase);
   const artifactType = readDualField(raw, "artifactType", "artifact_type", acceptSnakeCase);
@@ -206,7 +208,8 @@ function normalizeCustomArtifactRecord(
     raw,
     raw.metadata,
     acceptSnakeCase ? CUSTOM_ARTIFACT_ALL_KEYS : CUSTOM_ARTIFACT_CAMEL_KEYS,
-    legacyMetadataFields
+    legacyMetadataFields,
+    keyOptions
   );
   return {
     artifactId: String(artifactId.value ?? ""),
@@ -405,9 +408,22 @@ export function normalizePersistedTurnSnapshot(
   const src: Readonly<Record<string, unknown>> = isPlainRecord(raw) ? raw : {};
   const acceptSnakeCase = options?.acceptSnakeCase ?? true;
   const legacyMetadataFields = options?.legacyMetadataFields ?? "auto";
+  const keyOptions: LegacyMetadataKeyOptions | undefined =
+    options?.camelizeLegacyMetadataKeys !== undefined ||
+    options?.legacyMetadataKeyAliases !== undefined
+      ? {
+          ...(options.camelizeLegacyMetadataKeys !== undefined
+            ? { camelizeLegacyMetadataKeys: options.camelizeLegacyMetadataKeys }
+            : {}),
+          ...(options.legacyMetadataKeyAliases !== undefined
+            ? { legacyMetadataKeyAliases: options.legacyMetadataKeyAliases }
+            : {})
+        }
+      : undefined;
   const childOpts: PersistedNormalizeOptions = {
     acceptSnakeCase,
-    legacyMetadataFields
+    legacyMetadataFields,
+    ...(keyOptions ?? {})
   };
 
   const runId = readDualField(src, "runId", "run_id", acceptSnakeCase);
@@ -510,7 +526,9 @@ export function normalizePersistedTurnSnapshot(
     customArtifacts: Array.isArray(customArtifacts.value)
       ? customArtifacts.value
           .filter(isPlainRecord)
-          .map((art) => normalizeCustomArtifactRecord(art, acceptSnakeCase, legacyMetadataFields))
+          .map((art) =>
+            normalizeCustomArtifactRecord(art, acceptSnakeCase, legacyMetadataFields, keyOptions)
+          )
       : [],
     evidenceTables: Array.isArray(evidenceTables.value)
       ? evidenceTables.value

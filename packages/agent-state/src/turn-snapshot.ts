@@ -105,14 +105,55 @@ export function readDualField(
   return { found: false, value: undefined };
 }
 
+const DANGEROUS_METADATA_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype"
+]);
+
 /**
- * 内部辅助：将旧版顶层扩展字段（不覆盖既有 `metadata` 同名键，跳过 `__proto__`）安全归并进 `metadata`。
+ * `mergeLegacyMetadata` 的可选键名转换配置。
+ */
+export interface LegacyMetadataKeyOptions {
+  /** 是否将归并进 `metadata` 的旧版顶层 `snake_case` 键名转为 `camelCase`（默认 `false`）。 */
+  camelizeLegacyMetadataKeys?: boolean;
+  /** 可选显式重命名映射表，优先级高于通用驼峰化。 */
+  legacyMetadataKeyAliases?: Readonly<Record<string, string>>;
+}
+
+/**
+ * 将常规 `snake_case` 键名转换为 `camelCase`（例如 `export_ticket` -> `exportTicket`）。
+ * 安全保留无下划线键、前导下划线与尾随下划线，避免误改内部约定键名。
+ */
+export function snakeToCamelKey(key: string): string {
+  if (!key.includes("_")) {
+    return key;
+  }
+  const leading = /^_+/.exec(key)?.[0] ?? "";
+  const trailing = /_+$/.exec(key)?.[0] ?? "";
+  if (leading.length + trailing.length >= key.length) {
+    return key;
+  }
+  const middle = key.slice(leading.length, key.length - trailing.length);
+  if (!middle.includes("_")) {
+    return key;
+  }
+  const camelMiddle = middle.replace(/_+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase());
+  return `${leading}${camelMiddle}${trailing}`;
+}
+
+/**
+ * 内部辅助：将旧版顶层扩展字段安全归并进 `metadata`。
+ * - 跳过源键或目标键命中原型污染危险键集（`__proto__` / `constructor` / `prototype`）的项；
+ * - 目标键优先级：`Object.hasOwn(aliases, key)` → `camelize ? snakeToCamelKey(key) : key` → 原 `key`；
+ * - 绝不覆盖 `out` 中已存在的目标键（`Object.hasOwn(out, targetKey)`），且保留 4 参调用向后兼容。
  */
 export function mergeLegacyMetadata(
   src: Readonly<Record<string, unknown>>,
   baseMeta: unknown,
   standardKeys: ReadonlySet<string>,
-  legacyMode: "auto" | readonly string[] | false
+  legacyMode: "auto" | readonly string[] | false,
+  keyOptions?: LegacyMetadataKeyOptions
 ): Record<string, unknown> | undefined {
   const hasBase = isPlainRecord(baseMeta);
   const out: Record<string, unknown> = hasBase ? deepClone(baseMeta) : {};
@@ -120,24 +161,60 @@ export function mergeLegacyMetadata(
 
   if (legacyMode !== false) {
     const allowSet = legacyMode === "auto" ? null : new Set(legacyMode);
+    const camelize = Boolean(keyOptions?.camelizeLegacyMetadataKeys);
+    const aliases = keyOptions?.legacyMetadataKeyAliases;
+    const entries: Array<{ key: string; targetKey: string; val: unknown }> = [];
+
     for (const key of Object.keys(src)) {
-      if (key === "__proto__" || standardKeys.has(key)) {
+      if (DANGEROUS_METADATA_KEYS.has(key) || standardKeys.has(key)) {
         continue;
       }
       if (allowSet !== null && !allowSet.has(key)) {
         continue;
       }
       const val = src[key];
-      if (val === undefined || Object.hasOwn(out, key)) {
+      if (val === undefined) {
         continue;
       }
-      Object.defineProperty(out, key, {
-        value: deepClone(val),
+      let targetKey = key;
+      if (aliases !== undefined && Object.hasOwn(aliases, key)) {
+        const mapped = aliases[key];
+        if (typeof mapped !== "string" || mapped.length === 0) {
+          continue;
+        }
+        targetKey = mapped;
+      } else if (camelize) {
+        targetKey = snakeToCamelKey(key);
+      }
+      if (DANGEROUS_METADATA_KEYS.has(targetKey)) {
+        continue;
+      }
+      entries.push({ key, targetKey, val });
+    }
+
+    // 先写入未发生重命名的原键，再写入经别名或驼峰化转换后的键，确保同层显式键始终优先
+    const writeEntry = (entry: { targetKey: string; val: unknown }): void => {
+      if (Object.hasOwn(out, entry.targetKey)) {
+        return;
+      }
+      Object.defineProperty(out, entry.targetKey, {
+        value: deepClone(entry.val),
         enumerable: true,
         writable: true,
         configurable: true
       });
       mergedAny = true;
+    };
+
+    for (const entry of entries) {
+      if (entry.targetKey === entry.key) {
+        writeEntry(entry);
+      }
+    }
+    for (const entry of entries) {
+      if (entry.targetKey !== entry.key) {
+        writeEntry(entry);
+      }
     }
   }
 
@@ -191,14 +268,28 @@ export function deriveTurnSnapshotStatus(
 function resolveNormalizeMode(options?: PersistedNormalizeOptions): {
   acceptSnakeCase: boolean;
   legacyMetadataFields: "auto" | readonly string[] | false;
+  keyOptions?: LegacyMetadataKeyOptions;
 } {
   // 无额外选项时 100% 保持 v1.1 严格行为；显式传入选项对象时遵循 PersistedNormalizeOptions 默认值
   if (options === undefined) {
     return { acceptSnakeCase: false, legacyMetadataFields: false };
   }
+  const keyOptions =
+    options.camelizeLegacyMetadataKeys !== undefined ||
+    options.legacyMetadataKeyAliases !== undefined
+      ? {
+          ...(options.camelizeLegacyMetadataKeys !== undefined
+            ? { camelizeLegacyMetadataKeys: options.camelizeLegacyMetadataKeys }
+            : {}),
+          ...(options.legacyMetadataKeyAliases !== undefined
+            ? { legacyMetadataKeyAliases: options.legacyMetadataKeyAliases }
+            : {})
+        }
+      : undefined;
   return {
     acceptSnakeCase: options.acceptSnakeCase ?? true,
-    legacyMetadataFields: options.legacyMetadataFields ?? "auto"
+    legacyMetadataFields: options.legacyMetadataFields ?? "auto",
+    keyOptions
   };
 }
 
@@ -211,7 +302,7 @@ export function normalizeChartArtifactView(
   options?: PersistedNormalizeOptions
 ): ChartArtifactView {
   const src: Readonly<Record<string, unknown>> = raw;
-  const { acceptSnakeCase, legacyMetadataFields } = resolveNormalizeMode(options);
+  const { acceptSnakeCase, legacyMetadataFields, keyOptions } = resolveNormalizeMode(options);
   const chartId = readDualField(src, "chartId", "chart_id", acceptSnakeCase);
   const chartType = readDualField(src, "chartType", "chart_type", acceptSnakeCase);
   const diagramCode = readDualField(src, "diagramCode", "diagram_code", acceptSnakeCase);
@@ -222,7 +313,8 @@ export function normalizeChartArtifactView(
     src,
     src.metadata,
     acceptSnakeCase ? CHART_ALL_KEYS : CHART_CAMEL_KEYS,
-    legacyMetadataFields
+    legacyMetadataFields,
+    keyOptions
   );
   const view = {
     chartId: String(chartId.value ?? ""),
@@ -265,7 +357,7 @@ export function normalizeEvidenceTableView<
   options?: PersistedNormalizeOptions
 ): EvidenceTableView<TMeta> {
   const src = raw as Readonly<Record<string, unknown>>;
-  const { acceptSnakeCase, legacyMetadataFields } = resolveNormalizeMode(options);
+  const { acceptSnakeCase, legacyMetadataFields, keyOptions } = resolveNormalizeMode(options);
   const tableId = readDualField(src, "tableId", "table_id", acceptSnakeCase);
   const totalRows = readDualField(src, "totalRows", "total_rows", acceptSnakeCase);
   const maskedColumns = readDualField(src, "maskedColumns", "masked_columns", acceptSnakeCase);
@@ -273,7 +365,8 @@ export function normalizeEvidenceTableView<
     src,
     src.metadata,
     acceptSnakeCase ? EVIDENCE_TABLE_ALL_KEYS : EVIDENCE_TABLE_CAMEL_KEYS,
-    legacyMetadataFields
+    legacyMetadataFields,
+    keyOptions
   );
   const rows = Array.isArray(src.rows)
     ? src.rows.map((row) => (Array.isArray(row) || isPlainRecord(row) ? deepClone(row) : row))
@@ -368,7 +461,10 @@ export function hydrateTurnState(
   const optObj = typeof options === "object" && options !== null ? options : undefined;
   const itemOptions =
     optObj !== undefined &&
-    (optObj.acceptSnakeCase !== undefined || optObj.legacyMetadataFields !== undefined)
+    (optObj.acceptSnakeCase !== undefined ||
+      optObj.legacyMetadataFields !== undefined ||
+      optObj.camelizeLegacyMetadataKeys !== undefined ||
+      optObj.legacyMetadataKeyAliases !== undefined)
       ? optObj
       : undefined;
   const acceptSnakeTransitions = Boolean(optObj?.acceptSnakeCase);

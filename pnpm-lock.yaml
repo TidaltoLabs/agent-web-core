@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: ^1.2.0-rc.1
-        version: 1.2.0-rc.1
+        specifier: ^1.2.0-rc.2
+        version: 1.2.0-rc.2
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.7
@@ -30,8 +30,8 @@ importers:
   packages/agent-client:
     dependencies:
       '@tidaltolabs/agent-protocol':
-        specifier: ^1.2.0-rc.1
-        version: 1.2.0-rc.1
+        specifier: ^1.2.0-rc.2
+        version: 1.2.0-rc.2
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -46,8 +46,8 @@ importers:
         specifier: workspace:*
         version: link:../agent-client
       '@tidaltolabs/agent-protocol':
-        specifier: ^1.2.0-rc.1
-        version: 1.2.0-rc.1
+        specifier: ^1.2.0-rc.2
+        version: 1.2.0-rc.2
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
@@ -199,8 +199,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@tidaltolabs/agent-protocol@1.2.0-rc.1':
-    resolution: {integrity: sha512-miZnDfG1XfU7n8e9/jcE1La/4EvJ31+zQlH9CEwrkkMFw3x0ayuYSMSTFgXnm90n5Sr25wBfL/d0LHjXgtD5CQ==}
+  '@tidaltolabs/agent-protocol@1.2.0-rc.2':
+    resolution: {integrity: sha512-d3BQU6S/Yxw82OXJ2rKYBVJFYMAt5Xpt3iIwpNggG1XnmpuPd5Qy0C8g+3AY4BpU+1fJIi1apeXcaqPyVH2Qfg==}
     engines: {node: '>=22'}
 
   '@types/chai@5.2.3':
@@ -658,7 +658,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@tidaltolabs/agent-protocol@1.2.0-rc.1': {}
+  '@tidaltolabs/agent-protocol@1.2.0-rc.2': {}
 
   '@types/chai@5.2.3':
     dependencies:

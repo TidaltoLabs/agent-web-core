@@ -196,6 +196,10 @@ export interface PersistedNormalizeOptions {
    * - `false`：关闭自动归并。
    */
   legacyMetadataFields?: "auto" | readonly string[] | false;
+  /** 是否将归并进 `metadata` 的旧版顶层扩展字段键名由 `snake_case` 转为 `camelCase`（默认 `false`；不覆盖 `metadata` 中已存在的同名键）。 */
+  camelizeLegacyMetadataKeys?: boolean;
+  /** 可选的旧版顶层扩展字段显式重命名表（优先级高于 `camelizeLegacyMetadataKeys`，用于跨语义键映射，零业务硬编码）。 */
+  legacyMetadataKeyAliases?: Readonly<Record<string, string>>;
   /** 当快照缺失合法 `status` 时使用的最终回退状态（默认按 `phase`/`error`/`pendingHitl` 推导，最终回退 `"completed"`）。 */
   fallbackStatus?: TurnPhaseStatus;
   /** 显式覆盖恢复后的起始 `lastSeq`（非负有限整数）。 */

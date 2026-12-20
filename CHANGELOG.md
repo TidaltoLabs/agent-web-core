@@ -2,6 +2,16 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.2.0-rc.2] - 2026-12-20
+
+### 新增与安全加固
+- **`@tidaltolabs/agent-state` 旧版顶层扩展字段键名规范化（`turn-types.ts` / `turn-snapshot.ts` / `persisted-hydrate.ts`）**：
+  - `PersistedNormalizeOptions` 新增可选 `camelizeLegacyMetadataKeys?: boolean`（默认 `false`）与 `legacyMetadataKeyAliases?: Readonly<Record<string, string>>`（显式重命名表，优先级高于通用驼峰化，零业务硬编码）；
+  - `turn-snapshot.ts` 新增纯函数 `snakeToCamelKey(key)`（安全保留无下划线键、前导/尾随下划线）与 `LegacyMetadataKeyOptions`，扩展 `mergeLegacyMetadata(src, baseMeta, standardKeys, legacyMode, keyOptions?)`（保持 4 参向后兼容）；
+  - 目标键优先级：`Object.hasOwn(aliases, key)` → `camelize ? snakeToCamelKey(key) : key` → 原 `key`；严格拦截源键或目标键命中 `__proto__` / `constructor` / `prototype` 的项以防原型污染，同层显式键优先且绝不覆盖 `metadata` 中已存在的目标键；
+  - 贯通 `normalizeEvidenceTableView`、`normalizeChartArtifactView`、`hydrateTurnState`、`normalizePersistedTurnSnapshot`（含 `charts`、`customArtifacts`、`evidenceTables`）、`hydratePersistedTurn` 与 `normalizeConversationTurns` 等全部归一化入口。
+- **预发布版本对齐 `v1.2.0-rc.2`**：`@tidaltolabs/agent-client`、`@tidaltolabs/agent-state` 与工作区根包统一升版至 `1.2.0-rc.2`（本阶段 `@tidaltolabs/agent-protocol` 依赖暂维持 `^1.2.0-rc.1`）。
+
 ## [1.2.0-rc.1] - 2026-12-20
 
 ### 新增
