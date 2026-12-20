@@ -182,7 +182,24 @@ export interface DeliverableDedupeResult {
   readonly evidenceTables: readonly EvidenceTableView[];
 }
 
-export interface HydrateTurnStateOptions {
+/**
+ * 持久化历史快照与交付物归一化选项：
+ * 用于 `normalizePersistedTurnSnapshot`、`hydratePersistedTurn`、`normalizeConversationTurns` 等入口。
+ */
+export interface PersistedNormalizeOptions {
+  /** 是否容错接收 `snake_case` 字段（默认 `true`；显式 `camelCase` 键始终优先）。 */
+  acceptSnakeCase?: boolean;
+  /**
+   * 如何归并旧版顶层扩展字段（如 `scopeCode`/`scope_code`/`exportTicket`/`export_ticket`/`sql`）至 `metadata`：
+   * - `"auto"`（默认）：将未在标准协议字段集内的顶层键自动归并进 `metadata`（不覆盖已有 `metadata` 同名键）；
+   * - `readonly string[]`：仅归并指定键名列表内的顶层键；
+   * - `false`：关闭自动归并。
+   */
+  legacyMetadataFields?: "auto" | readonly string[] | false;
+  /** 当快照缺失合法 `status` 时使用的最终回退状态（默认按 `phase`/`error`/`pendingHitl` 推导，最终回退 `"completed"`）。 */
+  fallbackStatus?: TurnPhaseStatus;
   /** 显式覆盖恢复后的起始 `lastSeq`（非负有限整数）。 */
   lastSeq?: number;
 }
+
+export interface HydrateTurnStateOptions extends PersistedNormalizeOptions {}

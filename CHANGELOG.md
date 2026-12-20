@@ -2,6 +2,24 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.2.0-rc.1] - 2026-12-20
+
+### 新增
+- **`@tidaltolabs/agent-state` 统一历史 Hydrator（`persisted-hydrate.ts`）**：
+  - 新增并导出 `PersistedNormalizeOptions`、`normalizePersistedTurnSnapshot(raw, options?)` 与 `hydratePersistedTurn(raw, options?)`，容错解析历史 `snake_case`/`camelCase`（显式 `camelCase` 始终优先），自动将旧版顶层扩展字段（如 `scopeCode`/`scope_code`/`exportTicket`/`export_ticket`/`space_code`/`sql`）安全归并进 `metadata`（不覆盖已有同名键），产出与流式 SSE 归约态同构的 `TurnViewState`；
+  - 平滑增强 `normalizeEvidenceTableView<TMeta>(raw, options?)`、`normalizeChartArtifactView(raw, options?)`（无额外参数时 100% 保持 `v1.1` 行为）、`normalizeConversationTurns(messages, options?)`（同时识别 `msg.metadata?.turnSnapshot ?? msg.metadata?.turn_snapshot`）与 `hydrateTurnState(snapshot, options?)`（缺失 `status` 时按 `phase`/`error`/`pendingHitl`/`finishReason` 安全推导，最终回退 `fallbackStatus ?? "completed"`）。
+- **`@tidaltolabs/agent-state` `readonly` 消费友好辅助（`turn-clone.ts`）**：
+  - 新增并导出 `DeepMutable<T>`、`cloneMutable<T>(value)`、`toMutableChartOption(chart)` 与 `toMutableEvidenceTable<TMeta>(table)`（Vue 3 `Proxy` 安全、防循环引用与 `__proto__` 原型污染）。
+- **多语言默认文案覆盖（P2-5）**：
+  - `ConversationSessionOptions` 新增可选 `messages`（`cancelReason`、`hitlFallbackMessage`、`conversationsDisabledError`），`resolveHitlFallbackMessage` 支持可选第二参数 `defaultLabel`，`AgentClientOptions` 新增可选 `defaultHitlSubmitMessage`（默认均保持简体中文向后兼容）。
+
+### 修复与韧性加固
+- **P1-2（`conversation-session.ts`）**：无表模式/404 结束流时（`finishStreamWithoutDetail`）将已完成且非空的 `activeTurn` 追加至 `turns`（按 `runId` 防重复），避免下一轮 `sendMessage()` 重置蒸发上一轮助手回答；`selectConversation` 与 `resumeIfActive` 补齐 `conversationsEnabled` 守卫与 404 降级，无表模式下零 `GET /conversations/` 请求。
+- **P1-4（`seq-store.ts`）**：`saveRunCheckpoint` 节流 pending 阶段不再逐帧调用同步 `sessionStorage.getItem` + `JSON.parse`，仅复用当前节流窗候选版本号（避免虚增 `localVer` 误绕过同毫秒跨 Tab tombstone），延迟至真正 `commit()` 时读取最新远端版本。
+- **P2-1（`sse-reader.ts` / `sse-stream.ts`）**：`readSseStream` 新增可选 `maxBufferBytes`（默认 4 MiB，超限抛出不可重试 `SSE_BUFFER_OVERFLOW`）；`SseStreamRunner` 与 `AgentClientOptions` 新增可选 `maxTotalReconnects` 全局累计重连预算（默认 20），防止每吐 1 帧就断流的故障代理无限重连。
+- **P2-2（`turn-reducers-artifacts.ts`）**：`applyAsyncTaskCreated` 优先采纳载荷自带 `conversationUid`（对齐 `task-board.ts`）。
+- **安全加固（`turn-clone.ts`）**：`deepClone` 跳过 `__proto__` 键，防止下游朴素浅拷贝意外触发原型链污染。
+
 ## [1.1.0] - 2026-12-20
 
 ### 正式版发布（GA）

@@ -19,75 +19,281 @@ import type {
   DeliverableDedupeResult,
   EvidenceTableView,
   HydrateTurnStateOptions,
+  PersistedNormalizeOptions,
   StepCardView,
+  TurnPhaseStatus,
   TurnViewState
 } from "./turn-types.js";
 
+const VALID_TURN_PHASE_STATUSES: ReadonlySet<string> = new Set<TurnPhaseStatus>([
+  "idle",
+  "streaming",
+  "awaiting_hitl",
+  "completed",
+  "cancelled",
+  "refused",
+  "error"
+]);
+
+const CHART_CAMEL_KEYS: ReadonlySet<string> = new Set([
+  "chartId",
+  "chartType",
+  "title",
+  "option",
+  "diagramCode",
+  "caption",
+  "theme",
+  "echartsTheme",
+  "height",
+  "aspectRatio",
+  "yamlFence",
+  "metadata",
+  "seq"
+]);
+
+const CHART_ALL_KEYS: ReadonlySet<string> = new Set([
+  ...CHART_CAMEL_KEYS,
+  "chart_id",
+  "chart_type",
+  "diagram_code",
+  "echarts_theme",
+  "aspect_ratio",
+  "yaml_fence"
+]);
+
+const EVIDENCE_TABLE_CAMEL_KEYS: ReadonlySet<string> = new Set([
+  "tableId",
+  "title",
+  "columns",
+  "rows",
+  "totalRows",
+  "truncated",
+  "maskedColumns",
+  "metadata",
+  "seq"
+]);
+
+const EVIDENCE_TABLE_ALL_KEYS: ReadonlySet<string> = new Set([
+  ...EVIDENCE_TABLE_CAMEL_KEYS,
+  "table_id",
+  "total_rows",
+  "masked_columns"
+]);
+
+/**
+ * 内部辅助：判断输入值是否为合法 `TurnPhaseStatus` 枚举。
+ */
+export function isTurnPhaseStatus(value: unknown): value is TurnPhaseStatus {
+  return typeof value === "string" && VALID_TURN_PHASE_STATUSES.has(value);
+}
+
+/**
+ * 内部辅助：从对象中读取 `camelCase` 或可选 `snake_case` 键，显式 `camelCase`（值非 `undefined`）始终优先。
+ */
+export function readDualField(
+  src: Readonly<Record<string, unknown>>,
+  camelKey: string,
+  snakeKey: string,
+  acceptSnakeCase: boolean
+): { found: boolean; value: unknown } {
+  if (Object.hasOwn(src, camelKey) && src[camelKey] !== undefined) {
+    return { found: true, value: src[camelKey] };
+  }
+  if (acceptSnakeCase && Object.hasOwn(src, snakeKey) && src[snakeKey] !== undefined) {
+    return { found: true, value: src[snakeKey] };
+  }
+  return { found: false, value: undefined };
+}
+
+/**
+ * 内部辅助：将旧版顶层扩展字段（不覆盖既有 `metadata` 同名键，跳过 `__proto__`）安全归并进 `metadata`。
+ */
+export function mergeLegacyMetadata(
+  src: Readonly<Record<string, unknown>>,
+  baseMeta: unknown,
+  standardKeys: ReadonlySet<string>,
+  legacyMode: "auto" | readonly string[] | false
+): Record<string, unknown> | undefined {
+  const hasBase = isPlainRecord(baseMeta);
+  const out: Record<string, unknown> = hasBase ? deepClone(baseMeta) : {};
+  let mergedAny = hasBase;
+
+  if (legacyMode !== false) {
+    const allowSet = legacyMode === "auto" ? null : new Set(legacyMode);
+    for (const key of Object.keys(src)) {
+      if (key === "__proto__" || standardKeys.has(key)) {
+        continue;
+      }
+      if (allowSet !== null && !allowSet.has(key)) {
+        continue;
+      }
+      const val = src[key];
+      if (val === undefined || Object.hasOwn(out, key)) {
+        continue;
+      }
+      Object.defineProperty(out, key, {
+        value: deepClone(val),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+      mergedAny = true;
+    }
+  }
+
+  return mergedAny ? out : undefined;
+}
+
+/**
+ * 内部辅助：在快照缺失合法 `status` 时依据 `phase`/`error`/`pendingHitl`/`finishReason` 安全推导，
+ * 无法判断时回退至 `fallbackStatus ?? "completed"`。
+ */
+export function deriveTurnSnapshotStatus(
+  raw: {
+    phase?: unknown;
+    error?: unknown;
+    pendingHitl?: unknown;
+    finishReason?: unknown;
+  },
+  fallbackStatus?: TurnPhaseStatus
+): TurnPhaseStatus {
+  if (raw.phase && isTurnPhase(raw.phase)) {
+    if (raw.phase === "failed") return "error";
+    if (raw.phase === "cancelled") return "cancelled";
+    if (raw.phase === "parked_hitl") return "awaiting_hitl";
+    if (raw.phase === "done") {
+      return raw.finishReason === "refused" ? "refused" : "completed";
+    }
+  }
+  if (isPlainRecord(raw.error)) {
+    return "error";
+  }
+  if (isPlainRecord(raw.pendingHitl)) {
+    return "awaiting_hitl";
+  }
+  if (typeof raw.finishReason === "string") {
+    if (raw.finishReason === "cancelled") return "cancelled";
+    if (raw.finishReason === "circuit_breaker") return "error";
+    if (raw.finishReason === "refused") return "refused";
+    if (raw.finishReason === "hitl_paused" || raw.finishReason === "disambiguation_required") {
+      return "awaiting_hitl";
+    }
+    if (raw.finishReason === "stop" || raw.finishReason === "max_steps") {
+      return "completed";
+    }
+  }
+  if (raw.phase && isTurnPhase(raw.phase)) {
+    return "streaming";
+  }
+  return fallbackStatus ?? "completed";
+}
+
+function resolveNormalizeMode(options?: PersistedNormalizeOptions): {
+  acceptSnakeCase: boolean;
+  legacyMetadataFields: "auto" | readonly string[] | false;
+} {
+  // 无额外选项时 100% 保持 v1.1 严格行为；显式传入选项对象时遵循 PersistedNormalizeOptions 默认值
+  if (options === undefined) {
+    return { acceptSnakeCase: false, legacyMetadataFields: false };
+  }
+  return {
+    acceptSnakeCase: options.acceptSnakeCase ?? true,
+    legacyMetadataFields: options.legacyMetadataFields ?? "auto"
+  };
+}
+
 /**
  * 归一化图表交付物视图，并对 `option` 与 `metadata` 执行深拷贝与非普通对象过滤。
+ * 无额外 `options` 时 100% 保持 `v1.1` 行为；传入 `options` 时支持 `snake_case` 容错与旧顶层扩展字段归并。
  */
 export function normalizeChartArtifactView(
-  raw: Readonly<Record<string, unknown>> | ChartArtifactPayload
+  raw: Readonly<Record<string, unknown>> | ChartArtifactPayload,
+  options?: PersistedNormalizeOptions
 ): ChartArtifactView {
   const src: Readonly<Record<string, unknown>> = raw;
+  const { acceptSnakeCase, legacyMetadataFields } = resolveNormalizeMode(options);
+  const chartId = readDualField(src, "chartId", "chart_id", acceptSnakeCase);
+  const chartType = readDualField(src, "chartType", "chart_type", acceptSnakeCase);
+  const diagramCode = readDualField(src, "diagramCode", "diagram_code", acceptSnakeCase);
+  const echartsTheme = readDualField(src, "echartsTheme", "echarts_theme", acceptSnakeCase);
+  const aspectRatio = readDualField(src, "aspectRatio", "aspect_ratio", acceptSnakeCase);
+  const yamlFence = readDualField(src, "yamlFence", "yaml_fence", acceptSnakeCase);
+  const metadata = mergeLegacyMetadata(
+    src,
+    src.metadata,
+    acceptSnakeCase ? CHART_ALL_KEYS : CHART_CAMEL_KEYS,
+    legacyMetadataFields
+  );
   const view = {
-    chartId: String(src.chartId ?? ""),
-    chartType: String(src.chartType ?? "bar"),
+    chartId: String(chartId.value ?? ""),
+    chartType: String(chartType.value ?? "bar"),
     title: String(src.title ?? ""),
     option: isPlainRecord(src.option) ? deepClone(src.option) : {},
-    diagramCode: typeof src.diagramCode === "string" ? src.diagramCode : null,
+    diagramCode: typeof diagramCode.value === "string" ? diagramCode.value : null,
     ...(src.caption !== undefined ? { caption: typeof src.caption === "string" ? src.caption : null } : {}),
     ...(src.theme !== undefined ? { theme: typeof src.theme === "string" ? src.theme : null } : {}),
-    ...(src.echartsTheme !== undefined
-      ? { echartsTheme: typeof src.echartsTheme === "string" ? src.echartsTheme : null }
+    ...(echartsTheme.found
+      ? { echartsTheme: typeof echartsTheme.value === "string" ? echartsTheme.value : null }
       : {}),
     ...(src.height !== undefined
       ? { height: typeof src.height === "string" || typeof src.height === "number" ? src.height : null }
       : {}),
-    ...(src.aspectRatio !== undefined
+    ...(aspectRatio.found
       ? {
           aspectRatio:
-            typeof src.aspectRatio === "number" || typeof src.aspectRatio === "string"
-              ? src.aspectRatio
+            typeof aspectRatio.value === "number" || typeof aspectRatio.value === "string"
+              ? aspectRatio.value
               : null
         }
       : {}),
-    ...(src.yamlFence !== undefined
-      ? { yamlFence: typeof src.yamlFence === "string" ? src.yamlFence : null }
+    ...(yamlFence.found
+      ? { yamlFence: typeof yamlFence.value === "string" ? yamlFence.value : null }
       : {}),
-    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) } : {})
+    ...(metadata !== undefined ? { metadata } : {})
   } satisfies ChartArtifactView;
   return view;
 }
 
 /**
- * 归一化证据表视图（对齐 M29a 与 `EvidenceTablePayload<TMeta>`：移除 `scopeCode`/`scopeName`/`exportTicket`，支持可选 `TMeta` 泛型）。
+ * 归一化证据表视图（对齐 M29a 与 `EvidenceTablePayload<TMeta>`：支持可选 `TMeta` 泛型）。
+ * 无额外 `options` 时 100% 保持 `v1.1` 行为；传入 `options` 时支持 `snake_case` 容错与旧顶层扩展字段归并。
  */
 export function normalizeEvidenceTableView<
   TMeta extends Record<string, unknown> = Record<string, unknown>
 >(
-  raw: Readonly<Record<string, unknown>> | EvidenceTablePayload<TMeta>
+  raw: Readonly<Record<string, unknown>> | EvidenceTablePayload<TMeta>,
+  options?: PersistedNormalizeOptions
 ): EvidenceTableView<TMeta> {
   const src = raw as Readonly<Record<string, unknown>>;
+  const { acceptSnakeCase, legacyMetadataFields } = resolveNormalizeMode(options);
+  const tableId = readDualField(src, "tableId", "table_id", acceptSnakeCase);
+  const totalRows = readDualField(src, "totalRows", "total_rows", acceptSnakeCase);
+  const maskedColumns = readDualField(src, "maskedColumns", "masked_columns", acceptSnakeCase);
+  const metadata = mergeLegacyMetadata(
+    src,
+    src.metadata,
+    acceptSnakeCase ? EVIDENCE_TABLE_ALL_KEYS : EVIDENCE_TABLE_CAMEL_KEYS,
+    legacyMetadataFields
+  );
   const rows = Array.isArray(src.rows)
     ? src.rows.map((row) => (Array.isArray(row) || isPlainRecord(row) ? deepClone(row) : row))
     : [];
   return {
-    tableId: String(src.tableId ?? ""),
+    tableId: String(tableId.value ?? ""),
     title: String(src.title ?? ""),
     columns: Array.isArray(src.columns) ? src.columns.map(String) : [],
     rows,
-    totalRows: Number(src.totalRows ?? 0),
+    totalRows: Number(totalRows.value ?? 0),
     truncated: Boolean(src.truncated ?? false),
-    maskedColumns: Array.isArray(src.maskedColumns) ? src.maskedColumns.map(String) : [],
-    ...(isPlainRecord(src.metadata) ? { metadata: deepClone(src.metadata) as Readonly<TMeta> } : {})
+    maskedColumns: Array.isArray(maskedColumns.value) ? maskedColumns.value.map(String) : [],
+    ...(metadata !== undefined ? { metadata: metadata as Readonly<TMeta> } : {})
   };
 }
 
 /**
- * 归一化状态机跃迁轨迹列表（仅接收 camelCase 字段与合法 `TurnPhase`）。
+ * 归一化状态机跃迁轨迹列表；默认仅接收 `camelCase`，`acceptSnakeCase=true` 时兼容 `from_phase`/`to_phase`/`timestamp_ms`。
  */
-export function normalizeTransitions(raw: unknown): TransitionRecord[] {
+export function normalizeTransitions(raw: unknown, acceptSnakeCase = false): TransitionRecord[] {
   if (!Array.isArray(raw)) {
     return [];
   }
@@ -96,14 +302,14 @@ export function normalizeTransitions(raw: unknown): TransitionRecord[] {
     if (!isPlainRecord(item)) {
       continue;
     }
-    const fromPhase = item.fromPhase;
-    const toPhase = item.toPhase;
+    const fromPhase = readDualField(item, "fromPhase", "from_phase", acceptSnakeCase).value;
+    const toPhase = readDualField(item, "toPhase", "to_phase", acceptSnakeCase).value;
     if (!isTurnPhase(fromPhase) || !isTurnPhase(toPhase)) {
       continue;
     }
     const rawStep = item.step;
     const step = typeof rawStep === "number" && Number.isFinite(rawStep) ? rawStep : 0;
-    const rawTs = item.timestampMs;
+    const rawTs = readDualField(item, "timestampMs", "timestamp_ms", acceptSnakeCase).value;
     const timestampMs = typeof rawTs === "number" && Number.isFinite(rawTs) ? rawTs : null;
     const meta =
       isPlainRecord(item.metadata) && Object.keys(item.metadata).length > 0
@@ -159,11 +365,19 @@ export function hydrateTurnState(
   snapshot: TurnSnapshot,
   options?: HydrateTurnStateOptions | number
 ): TurnViewState {
+  const optObj = typeof options === "object" && options !== null ? options : undefined;
+  const itemOptions =
+    optObj !== undefined &&
+    (optObj.acceptSnakeCase !== undefined || optObj.legacyMetadataFields !== undefined)
+      ? optObj
+      : undefined;
+  const acceptSnakeTransitions = Boolean(optObj?.acceptSnakeCase);
+
   const chartsById: Record<string, ChartArtifactView> = {};
   for (const ch of snapshot.charts ?? []) {
-    const cid = String(ch.chartId ?? "");
-    if (!cid) continue;
-    chartsById[cid] = normalizeChartArtifactView(ch);
+    const normalizedChart = normalizeChartArtifactView(ch, itemOptions);
+    if (!normalizedChart.chartId) continue;
+    chartsById[normalizedChart.chartId] = normalizedChart;
   }
 
   const customArtifactsById: Record<string, CustomArtifactView> = {};
@@ -182,7 +396,7 @@ export function hydrateTurnState(
   }
 
   const evidenceTables: EvidenceTableView[] = (snapshot.evidenceTables ?? []).map((tbl) =>
-    normalizeEvidenceTableView(tbl)
+    normalizeEvidenceTableView(tbl, itemOptions)
   );
 
   const steps: StepCardView[] = (snapshot.steps ?? []).map((s) => {
@@ -252,6 +466,17 @@ export function hydrateTurnState(
   const ctxCmp = snapshot.contextCompacted;
   const resolvedPhase =
     snapshot.phase && isTurnPhase(snapshot.phase) ? snapshot.phase : null;
+  const resolvedStatus = isTurnPhaseStatus(snapshot.status)
+    ? snapshot.status
+    : deriveTurnSnapshotStatus(
+        {
+          phase: resolvedPhase,
+          error: errObj,
+          pendingHitl: snapshot.pendingHitl,
+          finishReason: snapshot.finishReason
+        },
+        optObj?.fallbackStatus
+      );
 
   return {
     runId: snapshot.runId || null,
@@ -259,9 +484,9 @@ export function hydrateTurnState(
     mode: snapshot.mode || null,
     resumedFromSeq: null,
     lastSeq: resolveHydratedLastSeq(snapshot, options),
-    status: snapshot.status,
+    status: resolvedStatus,
     phase: resolvedPhase,
-    transitions: normalizeTransitions(snapshot.transitions),
+    transitions: normalizeTransitions(snapshot.transitions, acceptSnakeTransitions),
     finishReason: (snapshot.finishReason as DonePayload["finishReason"] | null) ?? null,
     finishReasonDetail: snapshot.reasonDetail ?? null,
     thinking: {

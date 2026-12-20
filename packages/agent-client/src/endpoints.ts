@@ -159,6 +159,12 @@ export interface AgentClientOptions {
   maxBackoffMs?: number;
   /** 是否启用 Equal jitter 退避抖动防惊群（默认 true）。 */
   jitter?: boolean;
+  /** 单次流消费的全局累计重连预算上限（默认 20；防止每吐 1 帧就断流的故障代理无限重连）。 */
+  maxTotalReconnects?: number;
+  /** 单个未闭合 SSE 缓冲区最大 UTF-8 字节数（默认 4 MiB；<= 0 表示不限制）。 */
+  maxBufferBytes?: number;
+  /** `submitHitl` 缺少自定义文本与选项时的默认兜底用户消息（默认 `"确认提交"`，支持多语言宿主覆写）。 */
+  defaultHitlSubmitMessage?: string;
 }
 
 export const DEFAULT_ENDPOINTS: AgentClientEndpoints = {

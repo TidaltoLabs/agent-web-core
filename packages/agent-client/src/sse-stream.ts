@@ -6,6 +6,7 @@ import type { SeqCheckpointStore } from "./seq-store.js";
 import { readSseStream } from "./sse-reader.js";
 
 const TERMINAL_EVENT_SET = new Set(["done", "error"]);
+const DEFAULT_MAX_TOTAL_RECONNECTS = 20;
 
 /**
  * 私有包裹异常：精确区分用户 `onFrame` 回调抛错与底层 SSE 网络中断，避免误触发自动重连。
@@ -25,6 +26,10 @@ export interface RetryPolicy {
   readonly initialBackoffMs: number;
   readonly maxBackoffMs: number;
   readonly jitter: boolean;
+  /** 单次流消费的全局累计重连预算上限（默认 20；防止每吐 1 帧就断流的故障代理死循环）。 */
+  readonly maxTotalReconnects?: number;
+  /** 单个未闭合 SSE 缓冲区最大 UTF-8 字节数（透传至 `readSseStream`）。 */
+  readonly maxBufferBytes?: number;
 }
 
 /**
@@ -102,7 +107,11 @@ export class SseStreamRunner {
     }
 
     let sawTerminal = false;
-    const iter = readSseStream(resp.body, options.signal)[Symbol.asyncIterator]();
+    const iter = readSseStream(
+      resp.body,
+      options.signal,
+      this.policy.maxBufferBytes !== undefined ? { maxBufferBytes: this.policy.maxBufferBytes } : undefined
+    )[Symbol.asyncIterator]();
     try {
       while (true) {
         let nextRes: IteratorResult<SseEventFrame, void>;
@@ -208,6 +217,7 @@ export class SseStreamRunner {
       }
       if (
         this.policy.maxRetries > 0 &&
+        (this.policy.maxTotalReconnects ?? DEFAULT_MAX_TOTAL_RECONNECTS) > 0 &&
         options.autoResumeOnDisconnect &&
         err instanceof SseStreamInterruptedError &&
         state.runId &&
@@ -226,7 +236,8 @@ export class SseStreamRunner {
           state.runId,
           { ...options, conversationUid: state.conversationUid, afterSeq: state.cursor },
           1,
-          effectiveCredentials
+          effectiveCredentials,
+          1
         );
       }
       throw err;
@@ -234,14 +245,15 @@ export class SseStreamRunner {
   }
 
   async streamRun(runId: string, options: StreamRunOptions = {}): Promise<number> {
-    return this.streamRunInternal(runId, options, 0, this.transport.credentials);
+    return this.streamRunInternal(runId, options, 0, this.transport.credentials, 0);
   }
 
   private async streamRunInternal(
     runId: string,
     options: StreamRunOptions,
     initialAttempt: number,
-    credentials?: RequestCredentials
+    credentials?: RequestCredentials,
+    initialTotalReconnects = initialAttempt
   ): Promise<number> {
     const existing = this.seqStore.getRunCheckpoint(runId);
     const state: StreamCursorState = {
@@ -249,7 +261,9 @@ export class SseStreamRunner {
       conversationUid: options.conversationUid ?? existing?.conversationUid,
       cursor: options.afterSeq ?? existing?.lastSeq ?? 0
     };
+    const maxTotalReconnects = this.policy.maxTotalReconnects ?? DEFAULT_MAX_TOTAL_RECONNECTS;
     let attempt = initialAttempt;
+    let totalReconnects = initialTotalReconnects;
 
     while (true) {
       if (options.signal?.aborted) {
@@ -285,11 +299,16 @@ export class SseStreamRunner {
           attempt = 0;
         }
         attempt += 1;
-        if (attempt > this.policy.maxRetries) {
+        totalReconnects += 1;
+        if (attempt > this.policy.maxRetries || totalReconnects > maxTotalReconnects) {
+          const limitDesc =
+            totalReconnects > maxTotalReconnects
+              ? `全局累计上限(${maxTotalReconnects})`
+              : `上限(${this.policy.maxRetries})`;
           const reason = err instanceof Error ? err.message : String(err);
           throw new AgentClientError(
             "STREAM_RECONNECT_EXHAUSTED",
-            `断点续流重连超过上限(${this.policy.maxRetries}): ${reason}`,
+            `断点续流重连超过${limitDesc}: ${reason}`,
             {
               retryable: false,
               status: err instanceof AgentClientError ? err.status : undefined,

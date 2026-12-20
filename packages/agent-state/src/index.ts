@@ -2,6 +2,7 @@ export {
   ConversationSessionController,
   normalizeConversationTurns,
   type ConversationSessionListener,
+  type ConversationSessionMessages,
   type ConversationSessionOptions,
   type ConversationSessionState,
   type SessionTurnItem
@@ -67,4 +68,15 @@ export {
   normalizeChartArtifactView,
   normalizeEvidenceTableView
 } from "./turn-snapshot.js";
+export {
+  hydratePersistedTurn,
+  normalizePersistedTurnSnapshot,
+  type PersistedNormalizeOptions
+} from "./persisted-hydrate.js";
+export {
+  cloneMutable,
+  toMutableChartOption,
+  toMutableEvidenceTable,
+  type DeepMutable
+} from "./turn-clone.js";
 export type { HitlAction, HitlResolution, TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";

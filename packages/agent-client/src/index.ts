@@ -31,4 +31,10 @@ export {
   type SessionStorageSeqStoreOptions,
   type StorageLike
 } from "./seq-store.js";
-export { drainSseBuffer, parseRawSseFrame, readSseStream, type RawSseFrame } from "./sse-reader.js";
+export {
+  drainSseBuffer,
+  parseRawSseFrame,
+  readSseStream,
+  type RawSseFrame,
+  type ReadSseStreamOptions
+} from "./sse-reader.js";

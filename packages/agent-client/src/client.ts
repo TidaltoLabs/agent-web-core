@@ -72,17 +72,21 @@ export class AgentClient {
   private readonly transport: AgentHttpTransport;
   private readonly streamRunner: SseStreamRunner;
   private readonly endpoints: AgentClientEndpoints;
+  private readonly defaultHitlSubmitMessage: string;
   public readonly seqStore: SeqCheckpointStore;
 
   constructor(options: AgentClientOptions = {}) {
     this.transport = new AgentHttpTransport(options);
     this.endpoints = { ...DEFAULT_ENDPOINTS, ...(options.endpoints ?? {}) };
+    this.defaultHitlSubmitMessage = options.defaultHitlSubmitMessage ?? "确认提交";
     this.seqStore = options.seqStore ?? new MemorySeqCheckpointStore();
     this.streamRunner = new SseStreamRunner(this.transport, this.endpoints, this.seqStore, {
       maxRetries: sanitizeNonNegativeInt(options.maxRetries, 3),
       initialBackoffMs: sanitizeNonNegativeNumber(options.initialBackoffMs, 100),
       maxBackoffMs: sanitizeNonNegativeNumber(options.maxBackoffMs, 30_000),
-      jitter: options.jitter ?? true
+      jitter: options.jitter ?? true,
+      maxTotalReconnects: sanitizeNonNegativeInt(options.maxTotalReconnects, 20),
+      ...(options.maxBufferBytes !== undefined ? { maxBufferBytes: options.maxBufferBytes } : {})
     });
   }
 
@@ -180,7 +184,7 @@ export class AgentClient {
       resolution.selectedOptionId ||
       selectedText ||
       resolution.action ||
-      "确认提交";
+      this.defaultHitlSubmitMessage;
     return this.startTurn(
       {
         ...extra,

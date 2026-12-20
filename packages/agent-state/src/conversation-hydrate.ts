@@ -3,7 +3,9 @@ import type {
   CanonicalMessage,
   TurnSnapshot
 } from "@tidaltolabs/agent-protocol";
-import { createInitialTurnState, hydrateTurnState, type TurnViewState } from "./turn-reducer.js";
+import { hydratePersistedTurn, type PersistedNormalizeOptions } from "./persisted-hydrate.js";
+import { isPlainRecord } from "./turn-clone.js";
+import { createInitialTurnState, type TurnViewState } from "./turn-reducer.js";
 
 /**
  * 判断异常对象是否为 Fetch / AbortController 产生的 AbortError。
@@ -23,9 +25,14 @@ export interface SessionTurnItem {
 
 /**
  * 将持久化 CanonicalMessage 列表无损规范化为统一渲染轮次数组：
- * 若助手消息附带 `metadata.turnSnapshot`，自动通过 `hydrateTurnState()` 恢复全部图表、交付物、步骤卡片与挂起 HITL。
+ * 若助手消息附带 `metadata.turnSnapshot` 或 `metadata.turn_snapshot`（显式 `camelCase` 优先），
+ * 自动通过 `hydratePersistedTurn()` 恢复全部图表、交付物、步骤卡片与挂起 HITL。
  */
-export function normalizeConversationTurns(messages: readonly CanonicalMessage[]): SessionTurnItem[] {
+export function normalizeConversationTurns(
+  messages: readonly CanonicalMessage[],
+  options?: PersistedNormalizeOptions
+): SessionTurnItem[] {
+  const acceptSnakeCase = options?.acceptSnakeCase ?? true;
   const turns: SessionTurnItem[] = [];
   for (let idx = 0; idx < messages.length; idx += 1) {
     const msg = messages[idx]!;
@@ -52,8 +59,14 @@ export function normalizeConversationTurns(messages: readonly CanonicalMessage[]
     }
     const plainText = textParts.join("").trim();
     const thinkText = thinkParts.join("\n").trim();
-    const rawSnapshot = msg.metadata?.turnSnapshot as TurnSnapshot | undefined;
-    const hasSnapshot = Boolean(msg.role === "assistant" && rawSnapshot && typeof rawSnapshot === "object");
+    const meta = msg.metadata;
+    const rawSnapshot =
+      meta && Object.hasOwn(meta, "turnSnapshot") && meta.turnSnapshot !== undefined
+        ? meta.turnSnapshot
+        : acceptSnakeCase && meta && Object.hasOwn(meta, "turn_snapshot")
+          ? meta.turn_snapshot
+          : undefined;
+    const hasSnapshot = Boolean(msg.role === "assistant" && isPlainRecord(rawSnapshot));
     if (
       msg.role === "assistant" &&
       !hasSnapshot &&
@@ -66,8 +79,8 @@ export function normalizeConversationTurns(messages: readonly CanonicalMessage[]
       continue;
     }
     let view: TurnViewState;
-    if (hasSnapshot && rawSnapshot) {
-      view = hydrateTurnState(rawSnapshot);
+    if (hasSnapshot && isPlainRecord(rawSnapshot)) {
+      view = hydratePersistedTurn(rawSnapshot as TurnSnapshot | Readonly<Record<string, unknown>>, options);
     } else {
       const base = createInitialTurnState();
       view = {
@@ -109,14 +122,17 @@ export function findLatestAssistantTurnView(turns: readonly SessionTurnItem[]): 
 }
 
 /**
- * 依据 HITL 回执生成默认兜底用户文本。
+ * 依据 HITL 回执生成默认兜底用户文本，支持通过 `defaultLabel` 覆写多语言缺省文案（默认 `"确认提交"`）。
  */
-export function resolveHitlFallbackMessage(resolution: {
-  customInput?: string | null;
-  selectedOptionId?: string | null;
-  selectedOptionIds?: readonly string[];
-  action?: string | null;
-}): string {
+export function resolveHitlFallbackMessage(
+  resolution: {
+    customInput?: string | null;
+    selectedOptionId?: string | null;
+    selectedOptionIds?: readonly string[];
+    action?: string | null;
+  },
+  defaultLabel = "确认提交"
+): string {
   const selectedText =
     resolution.selectedOptionIds && resolution.selectedOptionIds.length > 0
       ? resolution.selectedOptionIds.join(",")
@@ -126,6 +142,6 @@ export function resolveHitlFallbackMessage(resolution: {
     resolution.selectedOptionId ||
     selectedText ||
     resolution.action ||
-    "确认提交"
+    defaultLabel
   );
 }

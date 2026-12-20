@@ -324,7 +324,12 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     }
   }
 
-  private commit(upserts: PersistedEntry[], delRuns: Set<string>, delConvs: Set<string>): void {
+  private commit(
+    upserts: PersistedEntry[],
+    delRuns: Set<string>,
+    delConvs: Set<string>,
+    useCommitVersion = false
+  ): void {
     if (!this.storage || this.unavailable) return;
     const nowMs = this.now();
     const remote = this.readSnap();
@@ -361,13 +366,15 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     const appliedUpserts: PersistedEntry[] = [];
     for (const raw of upserts) {
       // 防双 Tab 节流删除复活：结合时间戳与单调版本号判定（同毫秒重建且 version 更新时不误杀）
+      // leading 直写路径在 commit() 内已读取最新 remote.version，故以 nextVer 参与 tombstone 判定
+      const candidate = useCommitVersion ? { ...raw, version: nextVer } : raw;
       const deletedRunAt = getOwnNumber(tombstones, raw.runId);
       const deletedRunVer = getOwnNumber(tombstoneVersions, raw.runId);
       const deletedConvAt = raw.conversationUid ? getOwnNumber(convTombstones, raw.conversationUid) : undefined;
       const deletedConvVer = raw.conversationUid ? getOwnNumber(convTombstoneVersions, raw.conversationUid) : undefined;
       if (
-        isEntryTombstoned(raw, deletedRunAt, deletedRunVer) ||
-        isEntryTombstoned(raw, deletedConvAt, deletedConvVer)
+        isEntryTombstoned(candidate, deletedRunAt, deletedRunVer) ||
+        isEntryTombstoned(candidate, deletedConvAt, deletedConvVer)
       ) {
         this.dropRunMeta(raw.runId);
         continue;
@@ -497,16 +504,22 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     this.fallback.saveRunCheckpoint(checkpoint);
     if (!this.storage || this.unavailable) return;
     const lastTs = this.lastWriteAt.get(checkpoint.runId);
-    const remoteVer = this.readSnap().version;
-    if (this.unavailable) return;
-    const entry: PersistedEntry = { ...toPublic(checkpoint), savedAt, version: Math.max(remoteVer, this.localVer) + 1 };
+    // 节流 pending 阶段不触发同步 sessionStorage.getItem + JSON.parse；
+    // 复用同一节流窗内的候选版本号与首次 savedAt（防新帧刷时间戳盖过他端删除 tombstone，也不虚增 localVer），延迟至 commit() 时读取最新远端版本。
     if (this.throttleMs <= 0 || lastTs === undefined || savedAt - lastTs >= this.throttleMs) {
       this.pending.delete(checkpoint.runId);
       if (this.pending.size === 0) this.clearTimer();
       this.lastWriteAt.set(checkpoint.runId, savedAt);
-      this.commit([entry], new Set(), new Set());
+      const leadingEntry: PersistedEntry = { ...toPublic(checkpoint), savedAt, version: this.localVer + 1 };
+      this.commit([leadingEntry], new Set(), new Set(), true);
       return;
     }
+    const existingPending = this.pending.get(checkpoint.runId);
+    const entry: PersistedEntry = {
+      ...toPublic(checkpoint),
+      savedAt: existingPending?.savedAt ?? savedAt,
+      version: existingPending?.version ?? this.localVer + 1
+    };
     this.pending.set(checkpoint.runId, entry);
     if (this.timer === null) {
       const t = setTimeout(() => { this.timer = null; this.flush(); }, Math.max(0, this.throttleMs - (savedAt - lastTs)));

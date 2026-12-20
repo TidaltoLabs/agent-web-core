@@ -39,6 +39,24 @@ export interface ConversationSessionState {
 
 export type ConversationSessionListener = (state: ConversationSessionState) => void;
 
+/**
+ * `ConversationSessionController` 可选本地化默认文案覆写表（缺省保持简体中文以 100% 兼容 1.x）。
+ */
+export interface ConversationSessionMessages {
+  /** 主动取消在途运行时的默认说明（默认 `"用户取消运行"`）。 */
+  readonly cancelReason?: string;
+  /** HITL 提交缺少自定义文本与选项时的兜底用户消息（默认 `"确认提交"`）。 */
+  readonly hitlFallbackMessage?: string;
+  /** `conversationsEnabled=false` 时调用 `createConversation` 抛出的错误文案。 */
+  readonly conversationsDisabledError?: string;
+}
+
+const DEFAULT_SESSION_MESSAGES: Required<ConversationSessionMessages> = {
+  cancelReason: "用户取消运行",
+  hitlFallbackMessage: "确认提交",
+  conversationsDisabledError: "当前运行模式未启用会话存储（conversationsEnabled=false）"
+};
+
 export interface ConversationSessionOptions {
   client: AgentClient;
   defaultMode?: string;
@@ -46,6 +64,8 @@ export interface ConversationSessionOptions {
   batchFrames?: boolean;
   /** 服务端是否启用会话持久化查询端点（默认 `true`；设为 `false` 时流结束后跳过 `getConversationDetail` 并保留流式结果）。 */
   conversationsEnabled?: boolean;
+  /** 可选默认文案覆写表（多语言宿主可按需覆盖取消原因与 HITL 兜底文案）。 */
+  messages?: ConversationSessionMessages;
   /** 实时帧回调；第二个参数始终为包含本帧的最新归约后 `TurnViewState`（兼容 `batchFrames: true`）。 */
   onFrame?: (frame: SseEventFrame, state: TurnViewState) => void;
   onReconnect?: (info: StreamReconnectEvent) => void;
@@ -65,6 +85,7 @@ export class ConversationSessionController {
   private readonly taskBoard?: TaskBoardController;
   private readonly batchFrames: boolean;
   private conversationsEnabled: boolean;
+  private readonly messages: Required<ConversationSessionMessages>;
   private readonly externalOnFrame?: (frame: SseEventFrame, state: TurnViewState) => void;
   private readonly externalOnReconnect?: (info: StreamReconnectEvent) => void;
   public readonly turnController = new TurnController();
@@ -87,6 +108,14 @@ export class ConversationSessionController {
     this.taskBoard = options.taskBoard;
     this.batchFrames = options.batchFrames ?? false;
     this.conversationsEnabled = options.conversationsEnabled ?? true;
+    this.messages = {
+      cancelReason: options.messages?.cancelReason ?? DEFAULT_SESSION_MESSAGES.cancelReason,
+      hitlFallbackMessage:
+        options.messages?.hitlFallbackMessage ?? DEFAULT_SESSION_MESSAGES.hitlFallbackMessage,
+      conversationsDisabledError:
+        options.messages?.conversationsDisabledError ??
+        DEFAULT_SESSION_MESSAGES.conversationsDisabledError
+    };
     this.externalOnFrame = options.onFrame;
     this.externalOnReconnect = options.onReconnect;
     this.latestReducedTurn = this.turnController.getState();
@@ -238,9 +267,42 @@ export class ConversationSessionController {
   private finishStreamWithoutDetail(ac: AbortController, resolvedCid: string): void {
     if (this.abortController === ac) this.abortController = null;
     this.runInFlight = false;
+    const activeTurn = this.turnController.getState();
+    const hasContent =
+      activeTurn.cleanContent.trim().length > 0 ||
+      activeTurn.content.trim().length > 0 ||
+      activeTurn.thinking.text.trim().length > 0 ||
+      Object.keys(activeTurn.chartsById).length > 0 ||
+      activeTurn.customArtifacts.length > 0 ||
+      activeTurn.evidenceTables.length > 0 ||
+      activeTurn.pendingHitl !== null;
+    const shouldAppendAssistant =
+      activeTurn.status !== "idle" && activeTurn.status !== "streaming" && hasContent;
+    const turnId = activeTurn.runId
+      ? `local_assistant_${activeTurn.runId}`
+      : `local_assistant_${Date.now()}_${this.state.turns.length}`;
+    const alreadyAppended = this.state.turns.some(
+      (t) =>
+        t.role === "assistant" &&
+        ((activeTurn.runId !== null && t.view.runId === activeTurn.runId) || t.id === turnId)
+    );
+    const nextTurns =
+      shouldAppendAssistant && !alreadyAppended
+        ? [
+            ...this.state.turns,
+            {
+              id: turnId,
+              role: "assistant" as const,
+              text: activeTurn.cleanContent || activeTurn.content,
+              artifactRefs: [],
+              view: activeTurn
+            }
+          ]
+        : this.state.turns;
     this.patchState({
       ...(resolvedCid ? { currentConversationUid: resolvedCid } : {}),
-      activeTurn: this.turnController.getState(),
+      turns: nextTurns,
+      activeTurn,
       streaming: false,
       activeRunId: null
     });
@@ -284,7 +346,7 @@ export class ConversationSessionController {
 
   async createConversation(req: CreateConversationRequest = {}): Promise<ConversationSummary> {
     if (!this.conversationsEnabled) {
-      throw new Error("当前运行模式未启用会话存储（conversationsEnabled=false）");
+      throw new Error(this.messages.conversationsDisabledError);
     }
     const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
@@ -342,6 +404,7 @@ export class ConversationSessionController {
    * 选中会话并水合历史轮次（支持可选 `beforeSeq`/`afterSeq`/`limit` 游标分页参数，兼容无参调用）。
    */
   async selectConversation(conversationUid: string, params?: ConversationDetailParams): Promise<void> {
+    if (this.disposed || !this.conversationsEnabled) return;
     const epoch = ++this.opEpoch;
     this.cancelStreamHandle();
     this.withSyncingTurn(() => this.turnController.reset());
@@ -398,7 +461,21 @@ export class ConversationSessionController {
       });
       if (this.isStale(epoch, ac)) return;
       this.batcher?.flush();
-      const refreshed = await this.client.getConversationDetail(resolvedCid, params);
+      if (!this.conversationsEnabled) {
+        this.finishStreamWithoutDetail(ac, resolvedCid);
+        return;
+      }
+      let refreshed: ConversationDetailResponse;
+      try {
+        refreshed = await this.client.getConversationDetail(resolvedCid, params);
+      } catch (detailErr) {
+        if (this.isStale(epoch, ac)) return;
+        if (isNotFoundHttpError(detailErr)) {
+          this.finishStreamWithoutDetail(ac, resolvedCid);
+          return;
+        }
+        throw detailErr;
+      }
       if (this.isStale(epoch, ac)) return;
       this.finishRefreshedStream(ac, refreshed);
     } catch (err) {
@@ -413,7 +490,7 @@ export class ConversationSessionController {
    */
   async resumeIfActive(conversationUid?: string, options: { afterSeq?: number } = {}): Promise<string | null> {
     const targetCid = conversationUid ?? this.state.currentConversationUid;
-    if (!targetCid || this.disposed) return null;
+    if (!targetCid || this.disposed || !this.conversationsEnabled) return null;
     const prevCid = this.state.currentConversationUid;
     const wasActive =
       this.state.streaming ||
@@ -433,10 +510,23 @@ export class ConversationSessionController {
       if (!targetRunId) {
         this.client.seqStore.clearConversationRun(targetCid);
         if (wasActive && targetCid === this.state.currentConversationUid) {
-          const refreshed = await this.client.getConversationDetail(targetCid);
-          if (this.isStale(epoch, ac)) return null;
-          this.finishRefreshedStream(ac, refreshed);
-          return null;
+          if (!this.conversationsEnabled) {
+            this.finishStreamWithoutDetail(ac, targetCid);
+            return null;
+          }
+          try {
+            const refreshed = await this.client.getConversationDetail(targetCid);
+            if (this.isStale(epoch, ac)) return null;
+            this.finishRefreshedStream(ac, refreshed);
+            return null;
+          } catch (detailErr) {
+            if (this.isStale(epoch, ac)) return null;
+            if (isNotFoundHttpError(detailErr)) {
+              this.finishStreamWithoutDetail(ac, targetCid);
+              return null;
+            }
+            throw detailErr;
+          }
         }
         this.runInFlight = false;
         if (this.abortController === ac) this.abortController = null;
@@ -469,7 +559,21 @@ export class ConversationSessionController {
       });
       if (this.isStale(epoch, ac)) return targetRunId;
       this.batcher?.flush();
-      const refreshed = await this.client.getConversationDetail(targetCid);
+      if (!this.conversationsEnabled) {
+        this.finishStreamWithoutDetail(ac, targetCid);
+        return targetRunId;
+      }
+      let refreshed: ConversationDetailResponse;
+      try {
+        refreshed = await this.client.getConversationDetail(targetCid);
+      } catch (detailErr) {
+        if (this.isStale(epoch, ac)) return targetRunId;
+        if (isNotFoundHttpError(detailErr)) {
+          this.finishStreamWithoutDetail(ac, targetCid);
+          return targetRunId;
+        }
+        throw detailErr;
+      }
       if (this.isStale(epoch, ac)) return targetRunId;
       this.finishRefreshedStream(ac, refreshed);
       return targetRunId;
@@ -621,7 +725,10 @@ export class ConversationSessionController {
   }
 
   async submitHitl(resolution: HitlResolution, message?: string): Promise<string> {
-    return this.sendMessage(message ?? resolveHitlFallbackMessage(resolution), { hitlResolution: resolution });
+    return this.sendMessage(
+      message ?? resolveHitlFallbackMessage(resolution, this.messages.hitlFallbackMessage),
+      { hitlResolution: resolution }
+    );
   }
 
   async cancelActiveRun(): Promise<boolean> {
@@ -634,7 +741,7 @@ export class ConversationSessionController {
       runId = this.state.activeRunId ?? (wasInFlight ? this.turnController.getState().runId : null);
       this.runInFlight = false;
       this.cancelStreamHandle();
-      this.turnController.markCancelled("用户取消运行");
+      this.turnController.markCancelled(this.messages.cancelReason);
     });
     this.patchState({ activeTurn: this.turnController.getState(), streaming: false, activeRunId: null });
     if (!runId) {

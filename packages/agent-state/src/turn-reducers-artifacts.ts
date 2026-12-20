@@ -117,13 +117,17 @@ export function applyAsyncTaskCreated(
   nextBase: TurnViewState,
   p: AsyncTaskCreatedPayload
 ): TurnViewState {
+  const payloadConv =
+    typeof p.conversationUid === "string" && p.conversationUid.length > 0
+      ? p.conversationUid
+      : undefined;
   const rec = deepClone(
     mergeTaskRecord(nextBase.tasks[p.taskUid], {
       taskUid: p.taskUid,
       taskType: p.taskType,
       title: p.title,
       status: p.status,
-      conversationUid: nextBase.conversationUid,
+      conversationUid: payloadConv ?? nextBase.conversationUid,
       summaryPayload: isPlainRecord(p.summaryPayload) ? deepClone(p.summaryPayload) : undefined
     })
   );
