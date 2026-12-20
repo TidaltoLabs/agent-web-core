@@ -2,6 +2,12 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.2.0] - 2026-12-21
+
+### 正式版切正说明（GA）
+- 经两大生产业务宿主（`huanxi-menagement` 与 `big-data-project`）基于 `v1.2.0-rc.3` 联合复验并签字 **`Go for v1.2.0 GA`**，且通过 `agent-kit` `R07` 终局深度自审与三轮双路红队复审（**`PASS · 0 P0 / 0 P1`**），与 `v1.2.0-rc.3` **零业务逻辑差异**锁步切正发布正式版 `1.2.0`（npm `latest=1.2.0`）。
+- 汇总 `v1.2.0-rc.1 ~ rc.3` 核心演进：`hydratePersistedTurn` / `normalizePersistedTurnSnapshot`、`cloneMutable`、`camelizeLegacyMetadataKeys` 与 `legacyMetadataKeyAliases`（三档确定性优先级 `原键 > alias > camelize`、防原型污染）、`hydrateTurnState` `customArtifacts` 贯通 `itemOptions`、无表态零 404、`sse-reader` 零分配熔断与 `maxTotalReconnects`、发布校验精确边界正则。
+
 ## [1.2.0-rc.3] - 2026-12-21
 
 ### 修复与加固
