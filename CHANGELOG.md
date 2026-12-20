@@ -2,6 +2,14 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.2.0-rc.3] - 2026-12-21
+
+### 修复与加固
+- **`@tidaltolabs/agent-state`【P1-10】`mergeLegacyMetadata` 确定性三档优先级（`turn-snapshot.ts`）**：写入顺序拆分为第 1 轮原键（`targetKey === key`）> 第 2 轮显式 `legacyMetadataKeyAliases` > 第 3 轮通用 `camelizeLegacyMetadataKeys`，彻底消除键序相关行为，并保持原型污染键拦截与绝不覆写已存在键语义。
+- **`@tidaltolabs/agent-state`【P1-11】`hydrateTurnState` 的 `customArtifacts` 贯通 `itemOptions`（`turn-snapshot.ts` / `persisted-hydrate.ts`）**：复刻 `normalizePersistedTurnSnapshot` 的 `readDualField` + `mergeLegacyMetadata(..., itemOptions)` 处理并跳过空 `artifactId`，复用共享 `CUSTOM_ARTIFACT_CAMEL_KEYS` / `CUSTOM_ARTIFACT_ALL_KEYS` 常量，确保直调 `hydrateTurnState` 时 `acceptSnakeCase` / `legacyMetadataFields` / `camelizeLegacyMetadataKeys` / `legacyMetadataKeyAliases` 一致生效。
+- **发布校验【P1-9】（`.github/scripts/release-check.mjs`）**：收紧 CHANGELOG 节标题正则边界，杜绝正式版 `1.2.0` 误匹配预发布节 `## [1.2.0-rc.2]`。
+- **预发布版本对齐 `v1.2.0-rc.3`**：`@tidaltolabs/agent-client`、`@tidaltolabs/agent-state` 与工作区根包统一升版至 `1.2.0-rc.3`（外部 `@tidaltolabs/agent-protocol` 依赖暂维持 `^1.2.0-rc.2`）。
+
 ## [1.2.0-rc.2] - 2026-12-20
 
 ### 新增与安全加固

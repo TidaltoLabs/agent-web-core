@@ -329,4 +329,133 @@ describe("1.2.0-rc.2 旧版顶层扩展字段键名规范化与原型污染防�
       space_name: "营收域"
     });
   });
+
+  it("P1-10: mergeLegacyMetadata 三档优先级与输入键序无关（原键 > alias > camelize）", () => {
+    const standardKeys = new Set(["tableId", "metadata"]);
+    const opts = {
+      camelizeLegacyMetadataKeys: true,
+      legacyMetadataKeyAliases: { legacy_dl_id: "exportTicket" }
+    };
+
+    const forward = mergeLegacyMetadata(
+      { tableId: "t1", export_ticket: "from-snake", legacy_dl_id: "from-alias" },
+      undefined,
+      standardKeys,
+      "auto",
+      opts
+    );
+    const reversed = mergeLegacyMetadata(
+      { tableId: "t1", legacy_dl_id: "from-alias", export_ticket: "from-snake" },
+      undefined,
+      standardKeys,
+      "auto",
+      opts
+    );
+    expect(forward).toEqual({ exportTicket: "from-alias" });
+    expect(reversed).toEqual({ exportTicket: "from-alias" });
+
+    // 同层存在未重命名原键时，原键优先级最高，高于 alias 与 camelize
+    const withExact = mergeLegacyMetadata(
+      {
+        tableId: "t1",
+        export_ticket: "from-snake",
+        legacy_dl_id: "from-alias",
+        exportTicket: "from-exact"
+      },
+      undefined,
+      standardKeys,
+      "auto",
+      opts
+    );
+    expect(withExact).toEqual({ exportTicket: "from-exact" });
+
+    // baseMeta 已存在目标键时，三轮均不覆写
+    const withBase = mergeLegacyMetadata(
+      {
+        tableId: "t1",
+        export_ticket: "from-snake",
+        legacy_dl_id: "from-alias",
+        exportTicket: "from-exact"
+      },
+      { exportTicket: "from-base" },
+      standardKeys,
+      "auto",
+      opts
+    );
+    expect(withBase).toEqual({ exportTicket: "from-base" });
+  });
+
+  it("P1-11: 直调 hydrateTurnState 时 customArtifacts 完整生效 itemOptions 并跳过空 artifactId", () => {
+    const baseSnapshot = {
+      runId: "r_art",
+      conversationUid: "c_art",
+      mode: "default",
+      status: "completed",
+      phase: "done",
+      transitions: [],
+      finishReason: "stop",
+      reasonDetail: null,
+      thinkingText: "",
+      thinkingElapsedMs: 0,
+      content: "",
+      cleanContent: "",
+      steps: [],
+      charts: [],
+      customArtifacts: [
+        {
+          artifact_id: "",
+          artifact_type: "ignored",
+          title: "空ID应跳过",
+          data: {}
+        },
+        {
+          artifact_id: "art_d1",
+          artifact_type: "canvas",
+          title: "直传自定义产物",
+          data: { ok: true },
+          schema_version: "1.0",
+          biz_tag: "q4",
+          space_code: "sp_art",
+          drop_me: "skip",
+          metadata: { existing: true }
+        }
+      ],
+      evidenceTables: [],
+      citations: [],
+      evidenceMeta: {},
+      contextCompacted: null,
+      pendingHitl: null,
+      tasks: [],
+      totalMs: null,
+      totalSteps: null,
+      usage: {},
+      telemetry: null,
+      error: null
+    } as unknown as TurnSnapshot;
+
+    const hydrated = hydrateTurnState(baseSnapshot, {
+      acceptSnakeCase: true,
+      legacyMetadataFields: ["biz_tag", "space_code"],
+      camelizeLegacyMetadataKeys: true,
+      legacyMetadataKeyAliases: { space_code: "scopeCode" }
+    });
+    expect(hydrated.customArtifacts).toHaveLength(1);
+    expect(hydrated.customArtifacts[0]).toEqual({
+      artifactId: "art_d1",
+      artifactType: "canvas",
+      title: "直传自定义产物",
+      data: { ok: true },
+      schemaVersion: "1.0",
+      metadata: {
+        existing: true,
+        bizTag: "q4",
+        scopeCode: "sp_art"
+      }
+    });
+    expect(hydrated.customArtifactsById["art_d1"]?.metadata).toEqual({
+      existing: true,
+      bizTag: "q4",
+      scopeCode: "sp_art"
+    });
+  });
 });

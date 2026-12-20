@@ -36,8 +36,9 @@ if (!fs.existsSync(changelogPath)) {
 
 const changelog = fs.readFileSync(changelogPath, "utf8");
 const escaped = expectedVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// 严格限定版本号边界，避免 1.2.0 误匹配 ## [1.2.0-rc.2] 等预发布节标题
 const sectionRegex = new RegExp(
-  `^##\\s+\\[?${escaped}\\]?[^\\n]*\\n([\\s\\S]*?)(?=\\n##\\s+|$(?![\\s\\S]))`,
+  `^##\\s+(?:\\[${escaped}\\]|${escaped})(?:[ \\t:(][^\\n]*)?\\r?\\n([\\s\\S]*?)(?=\\n##\\s+|$(?![\\s\\S]))`,
   "m"
 );
 const match = changelog.match(sectionRegex);

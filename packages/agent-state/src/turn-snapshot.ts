@@ -61,6 +61,24 @@ const CHART_ALL_KEYS: ReadonlySet<string> = new Set([
   "yaml_fence"
 ]);
 
+export const CUSTOM_ARTIFACT_CAMEL_KEYS: ReadonlySet<string> = new Set([
+  "artifactId",
+  "artifactType",
+  "title",
+  "data",
+  "schemaVersion",
+  "metadata",
+  "mode",
+  "seq"
+]);
+
+export const CUSTOM_ARTIFACT_ALL_KEYS: ReadonlySet<string> = new Set([
+  ...CUSTOM_ARTIFACT_CAMEL_KEYS,
+  "artifact_id",
+  "artifact_type",
+  "schema_version"
+]);
+
 const EVIDENCE_TABLE_CAMEL_KEYS: ReadonlySet<string> = new Set([
   "tableId",
   "title",
@@ -145,7 +163,7 @@ export function snakeToCamelKey(key: string): string {
 /**
  * 内部辅助：将旧版顶层扩展字段安全归并进 `metadata`。
  * - 跳过源键或目标键命中原型污染危险键集（`__proto__` / `constructor` / `prototype`）的项；
- * - 目标键优先级：`Object.hasOwn(aliases, key)` → `camelize ? snakeToCamelKey(key) : key` → 原 `key`；
+ * - 确定性三档优先级：第 1 轮 原键（`targetKey === key`）> 第 2 轮 显式 `legacyMetadataKeyAliases` > 第 3 轮 通用 `camelizeLegacyMetadataKeys`；
  * - 绝不覆盖 `out` 中已存在的目标键（`Object.hasOwn(out, targetKey)`），且保留 4 参调用向后兼容。
  */
 export function mergeLegacyMetadata(
@@ -163,7 +181,7 @@ export function mergeLegacyMetadata(
     const allowSet = legacyMode === "auto" ? null : new Set(legacyMode);
     const camelize = Boolean(keyOptions?.camelizeLegacyMetadataKeys);
     const aliases = keyOptions?.legacyMetadataKeyAliases;
-    const entries: Array<{ key: string; targetKey: string; val: unknown }> = [];
+    const entries: Array<{ targetKey: string; val: unknown; priority: 1 | 2 | 3 }> = [];
 
     for (const key of Object.keys(src)) {
       if (DANGEROUS_METADATA_KEYS.has(key) || standardKeys.has(key)) {
@@ -177,22 +195,25 @@ export function mergeLegacyMetadata(
         continue;
       }
       let targetKey = key;
+      let isAlias = false;
       if (aliases !== undefined && Object.hasOwn(aliases, key)) {
         const mapped = aliases[key];
         if (typeof mapped !== "string" || mapped.length === 0) {
           continue;
         }
         targetKey = mapped;
+        isAlias = true;
       } else if (camelize) {
         targetKey = snakeToCamelKey(key);
       }
       if (DANGEROUS_METADATA_KEYS.has(targetKey)) {
         continue;
       }
-      entries.push({ key, targetKey, val });
+      const priority: 1 | 2 | 3 = targetKey === key ? 1 : isAlias ? 2 : 3;
+      entries.push({ targetKey, val, priority });
     }
 
-    // 先写入未发生重命名的原键，再写入经别名或驼峰化转换后的键，确保同层显式键始终优先
+    // 按三档优先级确定性写入：原键 > 显式别名 > 通用驼峰化，且绝不覆写已存在键
     const writeEntry = (entry: { targetKey: string; val: unknown }): void => {
       if (Object.hasOwn(out, entry.targetKey)) {
         return;
@@ -206,14 +227,11 @@ export function mergeLegacyMetadata(
       mergedAny = true;
     };
 
-    for (const entry of entries) {
-      if (entry.targetKey === entry.key) {
-        writeEntry(entry);
-      }
-    }
-    for (const entry of entries) {
-      if (entry.targetKey !== entry.key) {
-        writeEntry(entry);
+    for (const targetPriority of [1, 2, 3] as const) {
+      for (const entry of entries) {
+        if (entry.priority === targetPriority) {
+          writeEntry(entry);
+        }
       }
     }
   }
@@ -478,16 +496,35 @@ export function hydrateTurnState(
 
   const customArtifactsById: Record<string, CustomArtifactView> = {};
   const customArtifacts: CustomArtifactView[] = [];
+  const {
+    acceptSnakeCase: artAcceptSnake,
+    legacyMetadataFields: artLegacyMode,
+    keyOptions: artKeyOptions
+  } = resolveNormalizeMode(itemOptions);
+  const artStandardKeys = artAcceptSnake ? CUSTOM_ARTIFACT_ALL_KEYS : CUSTOM_ARTIFACT_CAMEL_KEYS;
   for (const art of snapshot.customArtifacts ?? []) {
+    if (!isPlainRecord(art)) continue;
+    const artifactId = readDualField(art, "artifactId", "artifact_id", artAcceptSnake);
+    const effArtifactId = String(artifactId.value ?? "");
+    if (!effArtifactId) continue;
+    const artifactType = readDualField(art, "artifactType", "artifact_type", artAcceptSnake);
+    const schemaVersion = readDualField(art, "schemaVersion", "schema_version", artAcceptSnake);
+    const metadata = mergeLegacyMetadata(
+      art,
+      art.metadata,
+      artStandardKeys,
+      artLegacyMode,
+      artKeyOptions
+    );
     const item: CustomArtifactView = {
-      artifactId: art.artifactId,
-      artifactType: art.artifactType,
-      title: art.title ?? "",
+      artifactId: effArtifactId,
+      artifactType: String(artifactType.value ?? ""),
+      title: typeof art.title === "string" ? art.title : "",
       data: isPlainRecord(art.data) ? deepClone(art.data) : {},
-      schemaVersion: art.schemaVersion ?? null,
-      ...(isPlainRecord(art.metadata) ? { metadata: deepClone(art.metadata) } : {})
+      schemaVersion: typeof schemaVersion.value === "string" ? schemaVersion.value : null,
+      ...(metadata !== undefined ? { metadata } : {})
     };
-    customArtifactsById[art.artifactId] = item;
+    customArtifactsById[effArtifactId] = item;
     customArtifacts.push(item);
   }
 

@@ -17,6 +17,8 @@ import {
 } from "@tidaltolabs/agent-protocol";
 import { deepClone, isPlainRecord } from "./turn-clone.js";
 import {
+  CUSTOM_ARTIFACT_ALL_KEYS,
+  CUSTOM_ARTIFACT_CAMEL_KEYS,
   deriveTurnSnapshotStatus,
   hydrateTurnState,
   isTurnPhaseStatus,
@@ -30,24 +32,6 @@ import {
 import type { PersistedNormalizeOptions, TurnViewState } from "./turn-types.js";
 
 export type { PersistedNormalizeOptions } from "./turn-types.js";
-
-const CUSTOM_ARTIFACT_CAMEL_KEYS: ReadonlySet<string> = new Set([
-  "artifactId",
-  "artifactType",
-  "title",
-  "data",
-  "schemaVersion",
-  "metadata",
-  "mode",
-  "seq"
-]);
-
-const CUSTOM_ARTIFACT_ALL_KEYS: ReadonlySet<string> = new Set([
-  ...CUSTOM_ARTIFACT_CAMEL_KEYS,
-  "artifact_id",
-  "artifact_type",
-  "schema_version"
-]);
 
 const USAGE_SNAKE_TO_CAMEL: readonly (readonly [string, string])[] = [
   ["prompt_tokens", "promptTokens"],
