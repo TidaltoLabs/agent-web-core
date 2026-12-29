@@ -24,6 +24,7 @@ export interface CheckpointConvergencePoint {
   readonly promptChars: number | null;
   readonly tokensUsed: number;
   readonly costUsd: number;
+  readonly overfitSuspected?: boolean | null;
 }
 
 /**
@@ -138,6 +139,10 @@ function toNullableString(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
 }
 
+function toNullableBoolean(raw: unknown): boolean | null {
+  return typeof raw === "boolean" ? raw : null;
+}
+
 function toNonNegativeCounter(raw: unknown): number {
   const num = toNullableFiniteScore(raw);
   return num !== null && num >= 0 ? num : 0;
@@ -239,7 +244,10 @@ export function normalizeCheckpointConvergencePoint(
     tokensUsed: Math.round(
       toNonNegativeCounter(readDual(src, "tokensUsed", "tokens_used", acceptSnakeCase))
     ),
-    costUsd: toNonNegativeCounter(readDual(src, "costUsd", "cost_usd", acceptSnakeCase))
+    costUsd: toNonNegativeCounter(readDual(src, "costUsd", "cost_usd", acceptSnakeCase)),
+    overfitSuspected: toNullableBoolean(
+      readDual(src, "overfitSuspected", "overfit_suspected", acceptSnakeCase)
+    )
   };
 }
 

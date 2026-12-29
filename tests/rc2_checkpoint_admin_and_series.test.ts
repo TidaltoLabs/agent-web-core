@@ -4,7 +4,11 @@ import {
   AgentClientError,
   CheckpointAdminClient,
   parseContentDispositionFilename,
-  type EvolveAdminTransport
+  type CheckpointListResult,
+  type CheckpointPageResult,
+  type EvolveAdminTransport,
+  type EvolveRunListResult,
+  type EvolveRunRecord
 } from "../packages/agent-client/src/index.js";
 import {
   detectOverfitSuspected,
@@ -556,5 +560,257 @@ describe("RC2 · CheckpointSeriesState tenantScope、triggerSource 与 detectOve
       { evolveRunId: "r2", diagScore: null, regressionScore: null, holdoutScore: null }
     ]);
     expect(detectOverfitSuspected(allNull)).toBe(false);
+  });
+});
+
+describe("V1.3-GA · *Page 分页头方法与 R09 字段透传", () => {
+  it("listCheckpointsPage 与 listEvolveRunsPage 支持大小写无关分页头、缺省/非法头、信封解包与 AgentClient 转发", async () => {
+    const ckptItem = {
+      runtimeKey: "rt-1",
+      checkpointId: "ckpt_p1",
+      appVersion: "1.3.0",
+      appBaseCommit: "abc123",
+      contentSha256: "c".repeat(64),
+      status: "approved" as const,
+      origin: "harness2_evolve" as const
+    };
+    const runItem: EvolveRunRecord = {
+      evolveRunId: "ev_p1",
+      runtimeKey: "rt-1",
+      appVersion: "1.3.0",
+      stage: "awaiting_review",
+      overfitSuspected: true,
+      evalSummary: {
+        diagScore: 0.91,
+        regressionScore: 0.95,
+        holdoutScore: 0.72,
+        gatePassed: false
+      }
+    };
+
+    let scenario:
+      | "normal"
+      | "lower_headers"
+      | "missing_headers"
+      | "invalid_headers"
+      | "envelope"
+      | "empty_204"
+      | "blank_200"
+      | "bad_json"
+      | "non_array"
+      | "http_err" = "normal";
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const isRun = url.includes("/evolve/runs");
+      const payload = isRun ? [runItem] : [ckptItem];
+      if (scenario === "http_err") {
+        return new Response(JSON.stringify({ code: "FORBIDDEN", message: "无权限" }), {
+          status: 403
+        });
+      }
+      if (scenario === "empty_204") {
+        return new Response(null, {
+          status: 204,
+          headers: { "X-Total-Count": "0", "X-Has-More": "false" }
+        });
+      }
+      if (scenario === "blank_200") {
+        return new Response("   ", {
+          status: 200,
+          headers: { "X-Total-Count": "0", "X-Has-More": "false" }
+        });
+      }
+      if (scenario === "bad_json") {
+        return new Response("{invalid", { status: 200 });
+      }
+      if (scenario === "non_array") {
+        return Response.json({ items: payload }, { status: 200 });
+      }
+      if (scenario === "envelope") {
+        return Response.json(
+          { code: 200, message: "ok", data: payload },
+          {
+            status: 200,
+            headers: { "X-TOTAL-COUNT": " 12 ", "X-HAS-MORE": " TRUE " }
+          }
+        );
+      }
+      if (scenario === "lower_headers") {
+        return Response.json(payload, {
+          status: 200,
+          headers: { "x-total-count": "0", "x-has-more": " False " }
+        });
+      }
+      if (scenario === "missing_headers") {
+        return Response.json(payload, { status: 200 });
+      }
+      if (scenario === "invalid_headers") {
+        return Response.json(payload, {
+          status: 200,
+          headers: {
+            "X-Total-Count": isRun ? "999999999999999999999999" : "-5",
+            "X-Has-More": isRun ? "1" : "yes"
+          }
+        });
+      }
+      return Response.json(payload, {
+        status: 200,
+        headers: { "X-Total-Count": "42", "X-Has-More": "true" }
+      });
+    };
+
+    const admin = new CheckpointAdminClient({
+      transport: {
+        requestJson: async () => {
+          throw new Error("*Page 应走 requestRaw");
+        },
+        requestRaw: (path, init) => mockFetch(`https://api.example.com${path}`, init)
+      }
+    });
+
+    // 1. 正常分页头与泛型兼容赋值检查
+    const pageCkpts: CheckpointListResult = await admin.listCheckpointsPage({
+      runtimeKey: "rt-1",
+      limit: 10
+    });
+    const genericCkpts: CheckpointPageResult<typeof pageCkpts.items[number]> = pageCkpts;
+    expect(genericCkpts.items).toHaveLength(1);
+    expect(genericCkpts.totalCount).toBe(42);
+    expect(genericCkpts.hasMore).toBe(true);
+
+    const pageRuns: EvolveRunListResult = await admin.listEvolveRunsPage({ runtimeKey: "rt-1" });
+    expect(pageRuns.items[0]?.overfitSuspected).toBe(true);
+    expect(pageRuns.items[0]?.evalSummary?.gatePassed).toBe(false);
+    expect(pageRuns.totalCount).toBe(42);
+    expect(pageRuns.hasMore).toBe(true);
+
+    // 2. 小写头名、0 与带空白的 false
+    scenario = "lower_headers";
+    const lowerRes = await admin.listCheckpointsPage();
+    expect(lowerRes.totalCount).toBe(0);
+    expect(lowerRes.hasMore).toBe(false);
+
+    // 3. 缺省头
+    scenario = "missing_headers";
+    const missingRes = await admin.listEvolveRunsPage();
+    expect(missingRes.totalCount).toBeNull();
+    expect(missingRes.hasMore).toBeNull();
+
+    // 4. 非法头（负数、超安全整数、"yes"、"1"）
+    scenario = "invalid_headers";
+    const invalidCkpt = await admin.listCheckpointsPage();
+    expect(invalidCkpt.totalCount).toBeNull();
+    expect(invalidCkpt.hasMore).toBeNull();
+    const invalidRun = await admin.listEvolveRunsPage();
+    expect(invalidRun.totalCount).toBeNull();
+    expect(invalidRun.hasMore).toBeNull();
+
+    // 5. 空响应 / 坏 JSON / 非数组 / HTTP 错
+    scenario = "empty_204";
+    expect(await admin.listCheckpointsPage()).toEqual({ items: [], totalCount: 0, hasMore: false });
+    scenario = "blank_200";
+    expect(await admin.listEvolveRunsPage()).toEqual({ items: [], totalCount: 0, hasMore: false });
+    scenario = "bad_json";
+    await expect(admin.listCheckpointsPage()).rejects.toMatchObject({
+      code: "INVALID_JSON_RESPONSE"
+    });
+    scenario = "non_array";
+    await expect(admin.listCheckpointsPage()).rejects.toMatchObject({
+      code: "INVALID_PAGE_RESPONSE"
+    });
+    scenario = "http_err";
+    await expect(admin.listEvolveRunsPage()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      status: 403
+    });
+
+    // 6. 独立 CheckpointAdminClient + unwrapResponse 信封解包
+    scenario = "envelope";
+    const adminUnwrap = vi.fn(unwrapBizEnvelope);
+    const adminWithEnv = new CheckpointAdminClient({
+      transport: {
+        requestJson: async () => {
+          throw new Error("*Page 应走 requestRaw");
+        },
+        requestRaw: (path, init) => mockFetch(`https://api.example.com${path}`, init)
+      },
+      unwrapResponse: adminUnwrap
+    });
+    const envCkpts = await adminWithEnv.listCheckpointsPage();
+    expect(envCkpts.items).toHaveLength(1);
+    expect(envCkpts.totalCount).toBe(12);
+    expect(envCkpts.hasMore).toBe(true);
+    expect(adminUnwrap).toHaveBeenCalledTimes(1);
+
+    // 7. AgentClient 转发（含 unwrapResponse 单次解包与旧版裸数组方法不变）
+    const clientUnwrap = vi.fn(unwrapBizEnvelope);
+    const client = new AgentClient({
+      baseUrl: "https://api.example.com",
+      fetchImpl: mockFetch,
+      unwrapResponse: clientUnwrap
+    });
+    const forwardedCkpts = await client.listCheckpointsPage({ runtimeKey: "rt-1" });
+    expect(forwardedCkpts.items[0]?.checkpointId).toBe("ckpt_p1");
+    expect(forwardedCkpts.totalCount).toBe(12);
+    expect(forwardedCkpts.hasMore).toBe(true);
+
+    const forwardedRuns = await client.listEvolveRunsPage({ runtimeKey: "rt-1" });
+    expect(forwardedRuns.items[0]?.evolveRunId).toBe("ev_p1");
+    expect(forwardedRuns.items[0]?.overfitSuspected).toBe(true);
+    expect(forwardedRuns.totalCount).toBe(12);
+    expect(forwardedRuns.hasMore).toBe(true);
+
+    const bareCkpts = await client.listCheckpoints({ runtimeKey: "rt-1" });
+    const bareRuns = await client.listEvolveRuns({ runtimeKey: "rt-1" });
+    expect(Array.isArray(bareCkpts)).toBe(true);
+    expect(Array.isArray(bareRuns)).toBe(true);
+    expect(clientUnwrap).toHaveBeenCalledTimes(4);
+  });
+
+  it("normalizeCheckpointConvergencePoint 严格透传 overfitSuspected / overfit_suspected", () => {
+    // 缺省为 null
+    expect(normalizeCheckpointConvergencePoint({ evolveRunId: "r0" }, 0).overfitSuspected).toBeNull();
+    // 布尔值原样保留
+    expect(
+      normalizeCheckpointConvergencePoint({ evolveRunId: "r1", overfitSuspected: true }, 0)
+        .overfitSuspected
+    ).toBe(true);
+    expect(
+      normalizeCheckpointConvergencePoint({ evolveRunId: "r2", overfitSuspected: false }, 0)
+        .overfitSuspected
+    ).toBe(false);
+    // acceptSnakeCase 兼容与关闭
+    expect(
+      normalizeCheckpointConvergencePoint({ evolve_run_id: "r3", overfit_suspected: true }, 0)
+        .overfitSuspected
+    ).toBe(true);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        { evolve_run_id: "r4", overfit_suspected: true },
+        0,
+        { acceptSnakeCase: false }
+      ).overfitSuspected
+    ).toBeNull();
+    // camelCase 优先于 snake_case（含显式 false 与 null）
+    expect(
+      normalizeCheckpointConvergencePoint(
+        { evolveRunId: "r5", overfitSuspected: false, overfit_suspected: true },
+        0
+      ).overfitSuspected
+    ).toBe(false);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        { evolveRunId: "r6", overfitSuspected: null, overfit_suspected: true },
+        0
+      ).overfitSuspected
+    ).toBeNull();
+    // 非布尔值严格归一化为 null
+    for (const bad of ["true", "false", 1, 0, {}, []]) {
+      expect(
+        normalizeCheckpointConvergencePoint({ evolveRunId: "r7", overfitSuspected: bad }, 0)
+          .overfitSuspected
+      ).toBeNull();
+    }
   });
 });

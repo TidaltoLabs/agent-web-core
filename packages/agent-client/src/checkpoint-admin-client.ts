@@ -7,11 +7,14 @@ import type {
   CheckpointInspectionParams,
   CheckpointInspectionResponse,
   CheckpointListParams,
+  CheckpointListResult,
+  CheckpointPageResult,
   CheckpointRecord,
   CheckpointReviewRequest,
   CheckpointReviewResponse,
   EvolveAdminTransport,
   EvolveRunListParams,
+  EvolveRunListResult,
   EvolveRunRecord,
   RoutingQueryParams,
   RuntimeRoutingPolicy,
@@ -150,6 +153,32 @@ export function parseContentDispositionFilename(
   return null;
 }
 
+function parseTotalCountHeader(header: string | null | undefined): number | null {
+  if (typeof header !== "string") {
+    return null;
+  }
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function parseHasMoreHeader(header: string | null | undefined): boolean | null {
+  if (typeof header !== "string") {
+    return null;
+  }
+  const normalized = header.trim().toLowerCase();
+  if (normalized === "true") {
+    return true;
+  }
+  if (normalized === "false") {
+    return false;
+  }
+  return null;
+}
+
 function buildDefaultAdminEndpoints(
   overrides?: Partial<CheckpointAdminEndpoints>
 ): CheckpointAdminEndpoints {
@@ -243,6 +272,40 @@ export class CheckpointAdminClient {
     return this.unwrapResponse(raw, resp) as T;
   }
 
+  private async readPageJson<T>(
+    path: string,
+    init: RequestInit = {}
+  ): Promise<CheckpointPageResult<T>> {
+    const resp = await this.ensureOk(await this.transport.requestRaw(path, init));
+    const totalCount = parseTotalCountHeader(resp.headers.get("x-total-count"));
+    const hasMore = parseHasMoreHeader(resp.headers.get("x-has-more"));
+    if (resp.status === 204 || resp.status === 205) {
+      return { items: [], totalCount, hasMore };
+    }
+    const text = await resp.text();
+    if (text.trim() === "") {
+      return { items: [], totalCount, hasMore };
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (err) {
+      throw new AgentClientError(
+        "INVALID_JSON_RESPONSE",
+        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        { status: resp.status, retryable: false, cause: err }
+      );
+    }
+    const unwrapped = this.unwrapResponse ? this.unwrapResponse(raw, resp) : raw;
+    if (!Array.isArray(unwrapped)) {
+      throw new AgentClientError("INVALID_PAGE_RESPONSE", "分页列表响应体必须为数组", {
+        status: resp.status,
+        retryable: false
+      });
+    }
+    return { items: unwrapped as T[], totalCount, hasMore };
+  }
+
   /**
    * 列出指定运行时/租户域下的 Checkpoint 版本列表。
    */
@@ -251,6 +314,18 @@ export class CheckpointAdminClient {
     options?: RequestControlOptions
   ): Promise<CheckpointRecord[]> {
     return this.readJson<CheckpointRecord[]>(appendQuery(this.endpoints.checkpoints, params), {
+      signal: options?.signal
+    });
+  }
+
+  /**
+   * 列出指定运行时/租户域下的 Checkpoint 版本列表及分页响应头元数据（`X-Total-Count` / `X-Has-More`）。
+   */
+  async listCheckpointsPage(
+    params?: CheckpointListParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointListResult> {
+    return this.readPageJson<CheckpointRecord>(appendQuery(this.endpoints.checkpoints, params), {
       signal: options?.signal
     });
   }
@@ -386,6 +461,18 @@ export class CheckpointAdminClient {
     options?: RequestControlOptions
   ): Promise<EvolveRunRecord[]> {
     return this.readJson<EvolveRunRecord[]>(appendQuery(this.endpoints.evolveRuns, params), {
+      signal: options?.signal
+    });
+  }
+
+  /**
+   * 查询 Harness² 演进任务可观测列表及分页响应头元数据（`X-Total-Count` / `X-Has-More`）。
+   */
+  async listEvolveRunsPage(
+    params?: EvolveRunListParams,
+    options?: RequestControlOptions
+  ): Promise<EvolveRunListResult> {
+    return this.readPageJson<EvolveRunRecord>(appendQuery(this.endpoints.evolveRuns, params), {
       signal: options?.signal
     });
   }

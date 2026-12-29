@@ -56,13 +56,18 @@ export interface CheckpointRecord {
 }
 
 /**
- * Checkpoint 列表分页结果（配合 `X-Total-Count` / `X-Has-More` 响应头使用）。
+ * 列表分页响应泛型基类（配合 `X-Total-Count` / `X-Has-More` 响应头使用）。
  */
-export interface CheckpointListResult {
-  readonly items: readonly CheckpointRecord[];
+export interface CheckpointPageResult<T> {
+  readonly items: readonly T[];
   readonly totalCount: number | null;
   readonly hasMore: boolean | null;
 }
+
+/**
+ * Checkpoint 列表分页结果（配合 `X-Total-Count` / `X-Has-More` 响应头使用）。
+ */
+export interface CheckpointListResult extends CheckpointPageResult<CheckpointRecord> {}
 
 /**
  * Checkpoint 详情查询参数。
@@ -279,11 +284,18 @@ export interface EvolveRunRecord {
   readonly promptChars?: number | null;
   readonly tokensUsed?: number;
   readonly costUsd?: number;
+  readonly overfitSuspected?: boolean | null;
+  readonly evalSummary?: CheckpointEvalSummary | null;
   readonly errorMessage?: string | null;
   readonly startedAt?: string | null;
   readonly finishedAt?: string | null;
   readonly [key: string]: unknown;
 }
+
+/**
+ * Harness² 演进任务列表分页结果（配合 `X-Total-Count` / `X-Has-More` 响应头使用）。
+ */
+export interface EvolveRunListResult extends CheckpointPageResult<EvolveRunRecord> {}
 
 /**
  * 演进任务列表查询参数。

@@ -14,10 +14,12 @@ import type {
   CheckpointInspectionParams,
   CheckpointInspectionResponse,
   CheckpointListParams,
+  CheckpointListResult,
   CheckpointRecord,
   CheckpointReviewRequest,
   CheckpointReviewResponse,
   EvolveRunListParams,
+  EvolveRunListResult,
   EvolveRunRecord,
   RoutingQueryParams,
   RuntimeRoutingPolicy,
@@ -109,12 +111,13 @@ export class AgentClient {
       maxTotalReconnects: sanitizeNonNegativeInt(options.maxTotalReconnects, 20),
       ...(options.maxBufferBytes !== undefined ? { maxBufferBytes: options.maxBufferBytes } : {})
     });
-    // 复用独立 CheckpointAdminClient；transport.requestJson 已执行过 unwrapResponse，此处勿重复传入避免二次解包
+    // 复用独立 CheckpointAdminClient；当配置 unwrapResponse 时由其经 requestRaw（不解包）统一执行一次解包，避免双重解包
     this.checkpointAdmin = new CheckpointAdminClient({
       transport: {
         requestJson: <T>(path: string, init?: RequestInit) => this.transport.requestJson<T>(path, init),
         requestRaw: (path: string, init?: RequestInit) => this.transport.sendAuthedRequest(path, init)
       },
+      ...(options.unwrapResponse ? { unwrapResponse: options.unwrapResponse } : {}),
       endpoints: this.endpoints
     });
   }
@@ -455,6 +458,16 @@ export class AgentClient {
   }
 
   /**
+   * 列出指定运行时/租户域下的 Checkpoint 版本列表及分页响应头元数据（受 401 单飞刷新保护）。
+   */
+  async listCheckpointsPage(
+    params?: CheckpointListParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointListResult> {
+    return this.checkpointAdmin.listCheckpointsPage(params, options);
+  }
+
+  /**
    * 获取指定 Checkpoint 详情记录（受 401 单飞刷新保护）。
    */
   async getCheckpoint(
@@ -537,6 +550,16 @@ export class AgentClient {
     options?: RequestControlOptions
   ): Promise<EvolveRunRecord[]> {
     return this.checkpointAdmin.listEvolveRuns(params, options);
+  }
+
+  /**
+   * 查询 Harness² 演进任务可观测列表及分页响应头元数据（受 401 单飞刷新保护）。
+   */
+  async listEvolveRunsPage(
+    params?: EvolveRunListParams,
+    options?: RequestControlOptions
+  ): Promise<EvolveRunListResult> {
+    return this.checkpointAdmin.listEvolveRunsPage(params, options);
   }
 
   /**
