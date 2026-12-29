@@ -90,9 +90,17 @@ export interface CheckpointEvalSummary {
   readonly regressionScore?: number | null;
   readonly holdoutScore?: number | null;
   readonly toolErrorRate?: number | null;
+  readonly tool_error_rate?: number | null;
   readonly avgSteps?: number | null;
+  readonly avg_steps?: number | null;
   readonly promptChars?: number | null;
+  readonly tokensUsed?: number | null;
+  readonly tokens_used?: number | null;
+  readonly costUsd?: number | null;
+  readonly cost_usd?: number | null;
   readonly gatePassed?: boolean | null;
+  readonly gateVerdict?: Readonly<Record<string, unknown>> | null;
+  readonly gate_verdict?: Readonly<Record<string, unknown>> | null;
   readonly diag?: EvalSetSummaryView | null;
   readonly regression?: EvalSetSummaryView | null;
   readonly holdout?: EvalSetSummaryView | null;

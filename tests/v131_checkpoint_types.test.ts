@@ -287,4 +287,191 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
     expect(series.points[0]?.reasoningTokens).toBe(40);
     expect(series.points[1]?.reasoningTokens).toBeNull();
   });
+
+  it("零 DDL 回落读取 evalSummary.token_breakdown.reasoning_tokens 且顶层优先", () => {
+    // 典型后端 EvolveRunRecord.model_dump(by_alias=True, mode="json") 输出：无顶层 reasoningTokens
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb1",
+          runtimeKey: "rt-1",
+          appVersion: "1.3.1",
+          stage: "awaiting_review",
+          tokensUsed: 1500,
+          evalSummary: {
+            token_breakdown: {
+              prompt_tokens: 1000,
+              completion_tokens: 500,
+              reasoning_tokens: 120
+            }
+          }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(120);
+
+    // 顶层显式 null/undefined 时允许回落；零值 0 亦应准确还原
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb2",
+          reasoningTokens: null,
+          evalSummary: { token_breakdown: { reasoning_tokens: 80 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(80);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb3",
+          reasoningTokens: undefined,
+          evalSummary: { token_breakdown: { reasoning_tokens: 0 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(0);
+
+    // 兼容 eval_summary / tokenBreakdown / reasoningTokens 组合
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolve_run_id: "fb4",
+          eval_summary: { token_breakdown: { reasoning_tokens: 55.6 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(56);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb5",
+          evalSummary: { tokenBreakdown: { reasoningTokens: 77 } }
+        },
+        0,
+        { acceptSnakeCase: false }
+      ).reasoningTokens
+    ).toBe(77);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolve_run_id: "fb6",
+          eval_summary: { token_breakdown: { reasoning_tokens: 55 } }
+        },
+        0,
+        { acceptSnakeCase: false }
+      ).reasoningTokens
+    ).toBeNull();
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb7",
+          evalSummary: { tokenBreakdown: { reasoning_tokens: 33 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(33);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb8",
+          evalSummary: { token_breakdown: { reasoningTokens: 44 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(44);
+
+    // 顶层优先于回落（含 0 值与非法值不静默穿透回落）
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb9",
+          reasoningTokens: 0,
+          evalSummary: { token_breakdown: { reasoning_tokens: 999 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(0);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb10",
+          reasoningTokens: 12,
+          evalSummary: { token_breakdown: { reasoning_tokens: 999 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBe(12);
+    expect(
+      normalizeCheckpointConvergencePoint(
+        {
+          evolveRunId: "fb11",
+          reasoningTokens: -5,
+          evalSummary: { token_breakdown: { reasoning_tokens: 999 } }
+        },
+        0
+      ).reasoningTokens
+    ).toBeNull();
+
+    // 回落值严格执行非负整数校验
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, "abc", true, false, {}]) {
+      expect(
+        normalizeCheckpointConvergencePoint(
+          {
+            evolveRunId: "fb_bad",
+            evalSummary: { token_breakdown: { reasoning_tokens: bad } }
+          },
+          0
+        ).reasoningTokens
+      ).toBeNull();
+    }
+    expect(
+      normalizeCheckpointConvergencePoint(
+        { evolveRunId: "fb_str", evalSummary: { token_breakdown: { reasoning_tokens: "42" } } },
+        0
+      ).reasoningTokens
+    ).toBe(42);
+  });
+
+  it("CheckpointEvalSummary 显式声明常用 camelCase / snake_case 只读字段", () => {
+    const summaryCamel: CheckpointEvalSummary = {
+      toolErrorRate: 0.05,
+      avgSteps: 3.2,
+      tokensUsed: 1800,
+      costUsd: 0.06,
+      gateVerdict: { passed: true, status: "pass" }
+    };
+    const summarySnake: CheckpointEvalSummary = {
+      tool_error_rate: 0.08,
+      avg_steps: 4.1,
+      tokens_used: 2100,
+      cost_usd: 0.09,
+      gate_verdict: { passed: false, status: "keep_base" }
+    };
+    const summaryNullable: CheckpointEvalSummary = {
+      toolErrorRate: null,
+      tool_error_rate: null,
+      avgSteps: null,
+      avg_steps: null,
+      tokensUsed: null,
+      tokens_used: null,
+      costUsd: null,
+      cost_usd: null,
+      gateVerdict: null,
+      gate_verdict: null
+    };
+
+    expect(summaryCamel.toolErrorRate).toBe(0.05);
+    expect(summaryCamel.avgSteps).toBe(3.2);
+    expect(summaryCamel.tokensUsed).toBe(1800);
+    expect(summaryCamel.costUsd).toBe(0.06);
+    expect(summaryCamel.gateVerdict).toEqual({ passed: true, status: "pass" });
+    expect(summarySnake.tool_error_rate).toBe(0.08);
+    expect(summarySnake.avg_steps).toBe(4.1);
+    expect(summarySnake.tokens_used).toBe(2100);
+    expect(summarySnake.cost_usd).toBe(0.09);
+    expect(summarySnake.gate_verdict).toEqual({ passed: false, status: "keep_base" });
+    expect(summaryNullable.gateVerdict).toBeNull();
+    expect(summaryNullable.gate_verdict).toBeNull();
+  });
 });

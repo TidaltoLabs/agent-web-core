@@ -149,6 +149,43 @@ function toNonNegativeCounter(raw: unknown): number {
   return num !== null && num >= 0 ? num : 0;
 }
 
+/**
+ * 归一化可选非负整数计数（布尔值、负数、`NaN`、`Infinity` 与非法字符串一律返回 `null`）。
+ */
+function toNullableNonNegativeInt(raw: unknown): number | null {
+  const num = toNullableFiniteScore(raw);
+  return num !== null && num >= 0 ? Math.round(num) : null;
+}
+
+/**
+ * 读取推理 Token 计数候选值：顶层 `reasoningTokens` / `reasoning_tokens` 优先；
+ * 仅当顶层缺失或为 `null`/`undefined` 时，回落读取 `evalSummary.token_breakdown.reasoning_tokens`
+ * （按 `acceptSnakeCase` 兼容 `eval_summary`、`tokenBreakdown` 与 `reasoningTokens`）。
+ */
+function readReasoningTokensCandidate(
+  src: Readonly<Record<string, unknown>>,
+  acceptSnakeCase: boolean
+): unknown {
+  const topLevel = readDual(src, "reasoningTokens", "reasoning_tokens", acceptSnakeCase);
+  if (topLevel !== undefined && topLevel !== null) {
+    return topLevel;
+  }
+  const evalSummary = readDual(src, "evalSummary", "eval_summary", acceptSnakeCase);
+  if (!isPlainRecord(evalSummary)) {
+    return undefined;
+  }
+  const tokenBreakdown = readDual(
+    evalSummary,
+    "tokenBreakdown",
+    "token_breakdown",
+    acceptSnakeCase
+  );
+  if (!isPlainRecord(tokenBreakdown)) {
+    return undefined;
+  }
+  return readDual(tokenBreakdown, "reasoningTokens", "reasoning_tokens", acceptSnakeCase);
+}
+
 function toTimestampMs(iso: string | null): number | null {
   if (!iso) {
     return null;
@@ -219,8 +256,8 @@ export function normalizeCheckpointConvergencePoint(
   const rawPromptChars = toNullableFiniteScore(
     readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
   );
-  const rawReasoningTokens = toNullableFiniteScore(
-    readDual(src, "reasoningTokens", "reasoning_tokens", acceptSnakeCase)
+  const reasoningTokens = toNullableNonNegativeInt(
+    readReasoningTokensCandidate(src, acceptSnakeCase)
   );
 
   return {
@@ -248,10 +285,7 @@ export function normalizeCheckpointConvergencePoint(
     tokensUsed: Math.round(
       toNonNegativeCounter(readDual(src, "tokensUsed", "tokens_used", acceptSnakeCase))
     ),
-    reasoningTokens:
-      rawReasoningTokens !== null && rawReasoningTokens >= 0
-        ? Math.round(rawReasoningTokens)
-        : null,
+    reasoningTokens,
     costUsd: toNonNegativeCounter(readDual(src, "costUsd", "cost_usd", acceptSnakeCase)),
     overfitSuspected: toNullableBoolean(
       readDual(src, "overfitSuspected", "overfit_suspected", acceptSnakeCase)
