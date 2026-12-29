@@ -55,6 +55,7 @@ export type {
   EvalSetSummaryView,
   EvolveAdminTransport,
   EvolveOutcomeSummary,
+  EvolveReplayStats,
   EvolveRunListParams,
   EvolveRunListResult,
   EvolveRunRecord,

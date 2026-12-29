@@ -46,6 +46,37 @@ export interface EvalSetSummaryView {
 }
 
 /**
+ * 离线录播回放命中与样本统计摘要（兼容 `camelCase` 与 `snake_case` 线格式，不含参数或返回值原文）。
+ */
+export interface EvolveReplayStats {
+  readonly hits?: number;
+  readonly misses?: number;
+  readonly missedTools?: readonly string[];
+  readonly missed_tools?: readonly string[];
+  readonly realHandlerCalls?: number;
+  readonly real_handler_calls?: number;
+  readonly fixtureEntries?: number;
+  readonly fixture_entries?: number;
+  readonly recordedCalls?: number;
+  readonly recorded_calls?: number;
+  readonly skippedCalls?: number;
+  readonly skipped_calls?: number;
+  readonly totalCalls?: number;
+  readonly total_calls?: number;
+  readonly hitRate?: number | null;
+  readonly hit_rate?: number | null;
+  readonly uniqueTools?: readonly string[];
+  readonly unique_tools?: readonly string[];
+  readonly offlineOnly?: boolean;
+  readonly offline_only?: boolean;
+  readonly onMiss?: string;
+  readonly on_miss?: string;
+  readonly fixtureSha256?: string;
+  readonly fixture_sha256?: string;
+  readonly [key: string]: unknown;
+}
+
+/**
  * 单条演进提案在静态校验、影子 Probe 与三集门禁后的结果摘要。
  */
 export interface EvolveOutcomeSummary {
@@ -62,6 +93,8 @@ export interface EvolveOutcomeSummary {
   readonly gateVerdict?: Readonly<Record<string, unknown>> | null;
   readonly gate_verdict?: Readonly<Record<string, unknown>> | null;
   readonly eval?: Readonly<Record<string, unknown>> | null;
+  readonly replayStats?: EvolveReplayStats | null;
+  readonly replay_stats?: EvolveReplayStats | null;
   readonly [key: string]: unknown;
 }
 
@@ -83,7 +116,8 @@ export interface EvolveTokenBreakdown {
 /**
  * 三集评测得分摘要（未评分项严格保持 `null`，禁止伪造为 `0`）。
  * 向后兼容 `v1.3.0`，并在 `v1.3.1` 可选承载 `baseline` / `best_candidate` 对比、
- * `outcomes` 提案结果与 `token_breakdown` 用量细项。
+ * `outcomes` 提案结果与 `token_breakdown` 用量细项，在 `v1.3.2` 可选承载
+ * `candidate` 与 `replayStats` / `replay_stats`。
  */
 export interface CheckpointEvalSummary {
   readonly diagScore?: number | null;
@@ -110,6 +144,12 @@ export interface CheckpointEvalSummary {
     readonly holdout?: EvalSetSummaryView | null;
     readonly [key: string]: unknown;
   } | null;
+  readonly candidate?: {
+    readonly diag?: EvalSetSummaryView | null;
+    readonly regression?: EvalSetSummaryView | null;
+    readonly holdout?: EvalSetSummaryView | null;
+    readonly [key: string]: unknown;
+  } | null;
   readonly bestCandidate?: {
     readonly diag?: EvalSetSummaryView | null;
     readonly regression?: EvalSetSummaryView | null;
@@ -125,6 +165,8 @@ export interface CheckpointEvalSummary {
   readonly outcomes?: readonly EvolveOutcomeSummary[] | null;
   readonly tokenBreakdown?: EvolveTokenBreakdown | null;
   readonly token_breakdown?: EvolveTokenBreakdown | null;
+  readonly replayStats?: EvolveReplayStats | null;
+  readonly replay_stats?: EvolveReplayStats | null;
   readonly [key: string]: unknown;
 }
 
