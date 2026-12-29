@@ -77,7 +77,7 @@ export interface AgentHttpTransportOptions {
   getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   onUnauthorized?: () => Promise<void> | void;
   credentials?: RequestCredentials;
-  unwrapResponse?: <T>(raw: unknown, resp: Response) => T;
+  readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
 }
 
 /**
@@ -90,7 +90,7 @@ export class AgentHttpTransport {
   private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly onUnauthorized?: () => Promise<void> | void;
   public readonly credentials?: RequestCredentials;
-  private readonly unwrapResponse?: <T>(raw: unknown, resp: Response) => T;
+  private readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
   private refreshEpoch = 0;
   private refreshPromise: Promise<void> | null = null;
 
@@ -244,7 +244,7 @@ export class AgentHttpTransport {
         { status: resp.status, retryable: false, cause: err }
       );
     }
-    return this.unwrapResponse ? this.unwrapResponse<T>(raw, resp) : (raw as T);
+    return (this.unwrapResponse ? this.unwrapResponse(raw, resp) : raw) as T;
   }
 
   async requestBlob(pathname: string, init: RequestInit = {}): Promise<Blob> {

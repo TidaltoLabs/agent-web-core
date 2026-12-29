@@ -1,9 +1,10 @@
 /**
- * Checkpoint 版本生命周期状态（对齐 A12 §四参考模型）。
+ * Checkpoint 版本生命周期状态（对齐 A12 §四参考模型，7 态）。
  */
 export type CheckpointStatus =
   | "draft"
   | "eval_passed"
+  | "approved"
   | "canary"
   | "active"
   | "rejected"
@@ -45,10 +46,78 @@ export interface CheckpointRecord {
   readonly evolveRunId?: string | null;
   readonly evalSummary?: CheckpointEvalSummary | null;
   readonly archiveUri?: string | null;
+  readonly archiveSha256?: string | null;
   readonly reviewNote?: string | null;
   readonly reviewedBy?: string | null;
+  readonly reviewedByName?: string | null;
   readonly reviewedAt?: string | null;
   readonly createdAt?: string | null;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Checkpoint 列表分页结果（配合 `X-Total-Count` / `X-Has-More` 响应头使用）。
+ */
+export interface CheckpointListResult {
+  readonly items: readonly CheckpointRecord[];
+  readonly totalCount: number | null;
+  readonly hasMore: boolean | null;
+}
+
+/**
+ * Checkpoint 详情查询参数。
+ */
+export interface CheckpointDetailParams {
+  readonly runtimeKey?: string;
+  readonly tenantScope?: string;
+}
+
+/**
+ * Checkpoint 详情响应体（兼容扁平记录与可选扩展详情字段）。
+ */
+export interface CheckpointDetailResponse extends CheckpointRecord {
+  readonly evalReport?: Readonly<Record<string, unknown>> | null;
+  readonly manifest?: Readonly<Record<string, unknown>> | null;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Checkpoint 内容审阅与证据包检查查询参数。
+ */
+export interface CheckpointInspectionParams {
+  readonly runtimeKey?: string;
+  readonly tenantScope?: string;
+  /** 指定需要返回的片段集合（如 `["manifest", "patches", "surfaceDiff"]`）。 */
+  readonly sections?: readonly string[] | string;
+  /** 限制返回证据/补丁总字节数，超出部分由服务端截断并标记 `truncated=true`。 */
+  readonly maxBytes?: number;
+}
+
+/**
+ * Checkpoint 检查接口返回的补丁条目。
+ */
+export interface CheckpointInspectionPatch {
+  readonly name: string;
+  readonly path?: string | null;
+  readonly content: string;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Checkpoint 内容审阅检查响应体（脱敏预览，含截断标记与完整性摘要）。
+ */
+export interface CheckpointInspectionResponse {
+  readonly checkpointId: string;
+  readonly runtimeKey: string;
+  readonly manifest?: Readonly<Record<string, unknown>> | null;
+  readonly evalReport?: Readonly<Record<string, unknown>> | null;
+  readonly evidenceMarkdown?: string | null;
+  readonly patches?: readonly CheckpointInspectionPatch[];
+  readonly surfaceFiles?: readonly string[];
+  readonly surfaceDiff?: string | null;
+  readonly truncated?: boolean;
+  readonly truncationReasons?: readonly string[];
+  readonly integritySha256?: string | null;
   readonly [key: string]: unknown;
 }
 
@@ -74,11 +143,16 @@ export type CheckpointReviewDecision = "approve" | "reject";
  */
 export interface CheckpointReviewRequest {
   readonly decision: CheckpointReviewDecision;
-  /** 审批或驳回说明；驳回时建议填写原因以便回流经验库 R。 */
+  /** 审批或驳回说明；驳回时必填，门禁覆写时亦需填写原因以便回流经验库 R。 */
   readonly reason?: string;
   readonly runtimeKey?: string;
   readonly tenantScope?: string;
+  /** 审批通过后的目标状态（默认由后端置为 `"approved"`）。 */
+  readonly targetStatus?: "approved" | "canary" | "active";
+  /** 当评测门禁未通过时是否显式人工覆写放行（须配合 `reason` 与管理权限）。 */
+  readonly forceOverride?: boolean;
   readonly reviewedBy?: string;
+  readonly reviewedByName?: string;
 }
 
 /**
@@ -88,8 +162,10 @@ export interface CheckpointReviewResponse {
   readonly checkpointId: string;
   readonly status: CheckpointStatus;
   readonly decision: CheckpointReviewDecision;
+  readonly archiveSha256?: string | null;
   readonly reviewNote?: string | null;
   readonly reviewedBy?: string | null;
+  readonly reviewedByName?: string | null;
   readonly reviewedAt?: string | null;
   readonly [key: string]: unknown;
 }
@@ -102,6 +178,8 @@ export interface CanaryRoutingRule {
   readonly percentage?: number;
   readonly allowUsers?: readonly string[];
   readonly allowRoles?: readonly string[];
+  /** 按扩展上下文属性键值对匹配灰度流量（任一键值命中允许列表即匹配）。 */
+  readonly allowAttributes?: Readonly<Record<string, readonly string[]>>;
   readonly superadminOnly?: boolean;
   readonly [key: string]: unknown;
 }
@@ -199,4 +277,45 @@ export interface EvolveRunListParams {
 export interface CheckpointDownloadParams {
   readonly runtimeKey?: string;
   readonly tenantScope?: string;
+}
+
+/**
+ * Checkpoint 归档包下载元信息结果（含解析后的文件名与 SHA-256 校验头）。
+ */
+export interface CheckpointArchiveDownloadResult {
+  readonly blob: Blob;
+  readonly filename: string | null;
+  readonly sha256: string | null;
+}
+
+/**
+ * 手动触发 Harness² 演进任务请求体。
+ */
+export interface TriggerEvolveRunRequest {
+  readonly runtimeKey?: string;
+  readonly tenantScope?: string;
+  readonly appVersion?: string;
+  readonly baseCheckpointId?: string | null;
+  readonly triggerSource?: string;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 取消演进任务响应体。
+ */
+export interface CancelEvolveRunResponse {
+  readonly evolveRunId?: string;
+  readonly cancelled: boolean;
+  readonly stage?: EvolveRunStage | string;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 演进管理独立客户端最小传输适配器契约：
+ * 便于已有自有 Axios/Fetch 单例与 401 刷新队列的企业宿主零 SSE 依赖一行接入。
+ */
+export interface EvolveAdminTransport {
+  requestJson<T>(path: string, init?: RequestInit): Promise<T>;
+  requestRaw(path: string, init?: RequestInit): Promise<Response>;
 }

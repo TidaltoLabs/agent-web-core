@@ -1,5 +1,6 @@
 export {
   buildConvergenceSeriesLines,
+  detectOverfitSuspected,
   normalizeCheckpointConvergencePoint,
   normalizeCheckpointSeriesState,
   toNullableFiniteScore,
@@ -9,7 +10,8 @@ export {
   type ConvergenceSeriesLines,
   type EvolveRunRecord,
   type EvolveRunStage,
-  type NormalizeCheckpointSeriesOptions
+  type NormalizeCheckpointSeriesOptions,
+  type OverfitDetectionOptions
 } from "./checkpoint-series.js";
 export {
   ConversationSessionController,

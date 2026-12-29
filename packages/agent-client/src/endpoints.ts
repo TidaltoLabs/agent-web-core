@@ -141,10 +141,14 @@ export interface AgentClientEndpoints {
   artifact: (artifactUid: string) => string;
   /** 可选 Checkpoint 管理与演进可观测端点（需服务端开启 `include_evolve_admin`）。 */
   checkpoints: string;
+  checkpointDetail: (checkpointId: string) => string;
+  checkpointInspection: (checkpointId: string) => string;
   checkpointDownload: (checkpointId: string) => string;
   checkpointReview: (checkpointId: string) => string;
   routing: string;
   evolveRuns: string;
+  evolveRunTrigger: string;
+  evolveRunCancel: (evolveRunId: string) => string;
 }
 
 export interface AgentClientOptions {
@@ -154,8 +158,8 @@ export interface AgentClientOptions {
   onUnauthorized?: () => Promise<void> | void;
   /** 全局 fetch credentials 策略（如 "include" / "same-origin"），并在断线续流请求中自动透传 */
   credentials?: RequestCredentials;
-  /** 企业宿主响应信封解包钩子（如解包 `{ code: 0, data: T }`） */
-  unwrapResponse?: <T>(raw: unknown, resp: Response) => T;
+  /** 企业宿主响应信封解包钩子（如解包 `{ code: 0, message, data }`；允许抛 `AgentClientError`） */
+  readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
   /** 自定义 REST/SSE 路径端点覆写表 */
   endpoints?: Partial<AgentClientEndpoints>;
   seqStore?: SeqCheckpointStore;
@@ -188,10 +192,14 @@ export const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
   cancelTask: (taskUid) => `/tasks/${encodeURIComponent(taskUid)}/cancel`,
   artifact: (artifactUid) => `/artifacts/${encodeURIComponent(artifactUid)}`,
   checkpoints: "/checkpoints",
+  checkpointDetail: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}`,
+  checkpointInspection: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}/inspection`,
   checkpointDownload: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}/download`,
   checkpointReview: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}/review`,
   routing: "/routing",
-  evolveRuns: "/evolve/runs"
+  evolveRuns: "/evolve/runs",
+  evolveRunTrigger: "/evolve/runs",
+  evolveRunCancel: (evolveRunId) => `/evolve/runs/${encodeURIComponent(evolveRunId)}/cancel`
 };
 
 /**

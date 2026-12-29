@@ -11,6 +11,7 @@ export interface CheckpointConvergencePoint {
   readonly evolveRunId: string;
   readonly label: string;
   readonly stage: EvolveRunStage | string;
+  readonly triggerSource?: string | null;
   readonly startedAt: string | null;
   readonly finishedAt: string | null;
   readonly baseCheckpointId: string | null;
@@ -46,6 +47,7 @@ export interface ConvergenceMetricSummary {
  */
 export interface CheckpointSeriesState {
   readonly runtimeKey: string | null;
+  readonly tenantScope?: string | null;
   readonly appVersion: string | null;
   readonly points: readonly CheckpointConvergencePoint[];
   readonly summary: {
@@ -87,6 +89,8 @@ export interface ConvergenceSeriesLines {
 export interface NormalizeCheckpointSeriesOptions {
   /** 过滤指定运行时标识（传入时仅保留匹配的运行记录）。 */
   readonly runtimeKey?: string;
+  /** 过滤指定租户隔离域（传入时仅保留匹配的运行记录）。 */
+  readonly tenantScope?: string;
   /** 过滤指定业务世代版本（传入时仅保留匹配的运行记录）。 */
   readonly appVersion?: string;
   /** 是否兼容 `snake_case` 原始字段（默认 `true`；显式 `camelCase` 优先）。 */
@@ -202,6 +206,9 @@ export function normalizeCheckpointConvergencePoint(
   const finishedAt = toNullableString(readDual(src, "finishedAt", "finished_at", acceptSnakeCase));
   const stageRaw = src.stage;
   const stage = typeof stageRaw === "string" && stageRaw.trim().length > 0 ? stageRaw : "collecting";
+  const triggerSource = toNullableString(
+    readDual(src, "triggerSource", "trigger_source", acceptSnakeCase)
+  );
   const label = resultCheckpointId || evolveRunId || `#${index + 1}`;
   const rawPromptChars = toNullableFiniteScore(
     readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
@@ -212,6 +219,7 @@ export function normalizeCheckpointConvergencePoint(
     evolveRunId,
     label,
     stage,
+    triggerSource,
     startedAt,
     finishedAt,
     baseCheckpointId,
@@ -251,6 +259,7 @@ export function normalizeCheckpointSeriesState(
     raw: Readonly<Record<string, unknown>>;
     originIndex: number;
     runtimeKey: string | null;
+    tenantScope: string | null;
     appVersion: string | null;
     ts: number | null;
   }> = [];
@@ -261,8 +270,12 @@ export function normalizeCheckpointSeriesState(
       continue;
     }
     const rk = toNullableString(readDual(item, "runtimeKey", "runtime_key", acceptSnakeCase));
+    const tsScope = toNullableString(readDual(item, "tenantScope", "tenant_scope", acceptSnakeCase));
     const av = toNullableString(readDual(item, "appVersion", "app_version", acceptSnakeCase));
     if (options.runtimeKey && rk !== options.runtimeKey) {
+      continue;
+    }
+    if (options.tenantScope && tsScope !== options.tenantScope) {
       continue;
     }
     if (options.appVersion && av !== options.appVersion) {
@@ -273,6 +286,7 @@ export function normalizeCheckpointSeriesState(
       raw: item,
       originIndex: i,
       runtimeKey: rk,
+      tenantScope: tsScope,
       appVersion: av,
       ts: toTimestampMs(startedAt)
     });
@@ -312,10 +326,13 @@ export function normalizeCheckpointSeriesState(
   }
 
   const resolvedRuntimeKey = options.runtimeKey ?? filtered.find((e) => e.runtimeKey)?.runtimeKey ?? null;
+  const resolvedTenantScope =
+    options.tenantScope ?? filtered.find((e) => e.tenantScope)?.tenantScope ?? null;
   const resolvedAppVersion = options.appVersion ?? filtered.find((e) => e.appVersion)?.appVersion ?? null;
 
   return {
     runtimeKey: resolvedRuntimeKey,
+    ...(resolvedTenantScope !== null ? { tenantScope: resolvedTenantScope } : {}),
     appVersion: resolvedAppVersion,
     points,
     summary: {
@@ -355,4 +372,74 @@ export function buildConvergenceSeriesLines(
       promptChars: series.summary.promptChars.count
     }
   };
+}
+
+/**
+ * 过拟合嫌疑判定阈值配置。
+ */
+export interface OverfitDetectionOptions {
+  /** 诊断集显著上升阈值（默认 0.01）。 */
+  readonly minDiagGain?: number;
+  /** 回归集退化判定阈值（默认 0.01）。 */
+  readonly minRegressionDrop?: number;
+  /** Holdout 相对基线退化判定阈值（默认 0.03）。 */
+  readonly minHoldoutDrop?: number;
+  /** 最新已评点 `diag - holdout` 过拟合差距阈值（默认 0.15）。 */
+  readonly maxDiagHoldoutGap?: number;
+}
+
+/**
+ * 纯判定函数：检测演进收敛序列是否存在过拟合嫌疑。
+ * 严格跳过未评分（`null`）指标，严禁将缺失值视为 `0`；满足任一条件返回 `true`：
+ * 1. `diagScore` 上升（`delta >= minDiagGain`）且 `regressionScore` 下降（`delta <= -minRegressionDrop`）；
+ * 2. `holdoutScore` 相对首值基线出现退化（`delta <= -minHoldoutDrop`）；
+ * 3. 最新同时具备 `diagScore` 与 `holdoutScore` 的已评点满足 `diagScore - holdoutScore >= maxDiagHoldoutGap`。
+ */
+export function detectOverfitSuspected(
+  input: CheckpointSeriesState | readonly CheckpointConvergencePoint[],
+  options: OverfitDetectionOptions = {}
+): boolean {
+  const minDiagGain = options.minDiagGain ?? 0.01;
+  const minRegressionDrop = options.minRegressionDrop ?? 0.01;
+  const minHoldoutDrop = options.minHoldoutDrop ?? 0.03;
+  const maxDiagHoldoutGap = options.maxDiagHoldoutGap ?? 0.15;
+
+  const points = Array.isArray(input) ? input : (input as CheckpointSeriesState).points;
+  const diagSummary = Array.isArray(input)
+    ? summarizeMetric(points.map((p) => p.diagScore))
+    : (input as CheckpointSeriesState).summary.diagScore;
+  const regSummary = Array.isArray(input)
+    ? summarizeMetric(points.map((p) => p.regressionScore))
+    : (input as CheckpointSeriesState).summary.regressionScore;
+  const holdoutSummary = Array.isArray(input)
+    ? summarizeMetric(points.map((p) => p.holdoutScore))
+    : (input as CheckpointSeriesState).summary.holdoutScore;
+
+  // 条件 1：诊断集上升但回归集退化
+  if (
+    diagSummary.delta !== null &&
+    regSummary.delta !== null &&
+    diagSummary.delta >= minDiagGain &&
+    regSummary.delta <= -minRegressionDrop
+  ) {
+    return true;
+  }
+
+  // 条件 2：Holdout 相对基线退化
+  if (holdoutSummary.delta !== null && holdoutSummary.delta <= -minHoldoutDrop) {
+    return true;
+  }
+
+  // 条件 3：最新双评点中 Holdout 显著低于诊断集
+  for (let i = points.length - 1; i >= 0; i -= 1) {
+    const pt = points[i];
+    if (pt && pt.diagScore !== null && pt.holdoutScore !== null) {
+      if (pt.diagScore - pt.holdoutScore >= maxDiagHoldoutGap) {
+        return true;
+      }
+      break;
+    }
+  }
+
+  return false;
 }

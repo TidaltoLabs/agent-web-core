@@ -22,22 +22,39 @@ export {
   type UpdateConversationRequest
 } from "./client.js";
 export { AgentClientError, SseStreamInterruptedError } from "./errors.js";
+export {
+  CheckpointAdminClient,
+  assertValidCheckpointId,
+  parseContentDispositionFilename,
+  type CheckpointAdminClientOptions,
+  type CheckpointAdminEndpoints
+} from "./checkpoint-admin-client.js";
 export type {
   CanaryRoutingRule,
+  CancelEvolveRunResponse,
+  CheckpointArchiveDownloadResult,
+  CheckpointDetailParams,
+  CheckpointDetailResponse,
   CheckpointDownloadParams,
   CheckpointEvalSummary,
+  CheckpointInspectionParams,
+  CheckpointInspectionPatch,
+  CheckpointInspectionResponse,
   CheckpointListParams,
+  CheckpointListResult,
   CheckpointOrigin,
   CheckpointRecord,
   CheckpointReviewDecision,
   CheckpointReviewRequest,
   CheckpointReviewResponse,
   CheckpointStatus,
+  EvolveAdminTransport,
   EvolveRunListParams,
   EvolveRunRecord,
   EvolveRunStage,
   RoutingQueryParams,
   RuntimeRoutingPolicy,
+  TriggerEvolveRunRequest,
   UpdateRoutingRequest
 } from "./checkpoint-types.js";
 export {

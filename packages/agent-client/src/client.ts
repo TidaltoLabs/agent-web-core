@@ -4,8 +4,15 @@ import type {
   ToolAuditRecord,
   TurnAuditRecord
 } from "@tidaltolabs/agent-protocol";
+import { CheckpointAdminClient } from "./checkpoint-admin-client.js";
 import type {
+  CancelEvolveRunResponse,
+  CheckpointArchiveDownloadResult,
+  CheckpointDetailParams,
+  CheckpointDetailResponse,
   CheckpointDownloadParams,
+  CheckpointInspectionParams,
+  CheckpointInspectionResponse,
   CheckpointListParams,
   CheckpointRecord,
   CheckpointReviewRequest,
@@ -14,6 +21,7 @@ import type {
   EvolveRunRecord,
   RoutingQueryParams,
   RuntimeRoutingPolicy,
+  TriggerEvolveRunRequest,
   UpdateRoutingRequest
 } from "./checkpoint-types.js";
 import {
@@ -40,7 +48,6 @@ import {
   type StreamRunOptions,
   type UpdateConversationRequest
 } from "./endpoints.js";
-import { AgentClientError } from "./errors.js";
 import { AgentHttpTransport } from "./http-transport.js";
 import { MemorySeqCheckpointStore, type SeqCheckpointStore } from "./seq-store.js";
 import { SseStreamRunner } from "./sse-stream.js";
@@ -84,6 +91,7 @@ function sanitizeNonNegativeNumber(raw: number | undefined, fallback: number): n
 export class AgentClient {
   private readonly transport: AgentHttpTransport;
   private readonly streamRunner: SseStreamRunner;
+  private readonly checkpointAdmin: CheckpointAdminClient;
   private readonly endpoints: AgentClientEndpoints;
   private readonly defaultHitlSubmitMessage: string;
   public readonly seqStore: SeqCheckpointStore;
@@ -100,6 +108,14 @@ export class AgentClient {
       jitter: options.jitter ?? true,
       maxTotalReconnects: sanitizeNonNegativeInt(options.maxTotalReconnects, 20),
       ...(options.maxBufferBytes !== undefined ? { maxBufferBytes: options.maxBufferBytes } : {})
+    });
+    // 复用独立 CheckpointAdminClient；transport.requestJson 已执行过 unwrapResponse，此处勿重复传入避免二次解包
+    this.checkpointAdmin = new CheckpointAdminClient({
+      transport: {
+        requestJson: <T>(path: string, init?: RequestInit) => this.transport.requestJson<T>(path, init),
+        requestRaw: (path: string, init?: RequestInit) => this.transport.sendAuthedRequest(path, init)
+      },
+      endpoints: this.endpoints
     });
   }
 
@@ -435,10 +451,29 @@ export class AgentClient {
     params?: CheckpointListParams,
     options?: RequestControlOptions
   ): Promise<CheckpointRecord[]> {
-    return this.requestJson<CheckpointRecord[]>(
-      appendQuery(this.endpoints.checkpoints, params),
-      { signal: options?.signal }
-    );
+    return this.checkpointAdmin.listCheckpoints(params, options);
+  }
+
+  /**
+   * 获取指定 Checkpoint 详情记录（受 401 单飞刷新保护）。
+   */
+  async getCheckpoint(
+    checkpointId: string,
+    params?: CheckpointDetailParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointDetailResponse> {
+    return this.checkpointAdmin.getCheckpoint(checkpointId, params, options);
+  }
+
+  /**
+   * 获取 Checkpoint 的脱敏审阅检查视图（manifest / 评测报告 / 证据 Markdown / 补丁与差异；受 401 单飞刷新保护）。
+   */
+  async getCheckpointInspection(
+    checkpointId: string,
+    params?: CheckpointInspectionParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointInspectionResponse> {
+    return this.checkpointAdmin.getCheckpointInspection(checkpointId, params, options);
   }
 
   /**
@@ -448,10 +483,7 @@ export class AgentClient {
     params?: RoutingQueryParams,
     options?: RequestControlOptions
   ): Promise<RuntimeRoutingPolicy> {
-    return this.requestJson<RuntimeRoutingPolicy>(
-      appendQuery(this.endpoints.routing, params),
-      { signal: options?.signal }
-    );
+    return this.checkpointAdmin.getRouting(params, options);
   }
 
   /**
@@ -461,17 +493,7 @@ export class AgentClient {
     req: UpdateRoutingRequest,
     options?: RequestControlOptions
   ): Promise<RuntimeRoutingPolicy> {
-    assertValidCheckpointId(req.activeCheckpointId);
-    if (Array.isArray(req.canaryRules)) {
-      for (const rule of req.canaryRules) {
-        assertValidCheckpointId(rule.checkpointId);
-      }
-    }
-    return this.requestJson<RuntimeRoutingPolicy>(this.endpoints.routing, {
-      method: "PUT",
-      body: JSON.stringify(req),
-      signal: options?.signal
-    });
+    return this.checkpointAdmin.updateRouting(req, options);
   }
 
   /**
@@ -482,27 +504,29 @@ export class AgentClient {
     req: CheckpointReviewRequest,
     options?: RequestControlOptions
   ): Promise<CheckpointReviewResponse> {
-    const safeId = assertValidCheckpointId(checkpointId);
-    return this.requestJson<CheckpointReviewResponse>(this.endpoints.checkpointReview(safeId), {
-      method: "POST",
-      body: JSON.stringify(req),
-      signal: options?.signal
-    });
+    return this.checkpointAdmin.reviewCheckpoint(checkpointId, req, options);
   }
 
   /**
-   * 以 Blob 形式下载自包含 Checkpoint `.tar.gz` 归档包（复用 `requestBlob`，受 401 单飞刷新保护）。
+   * 以 Blob 形式下载自包含 Checkpoint `.tar.gz` 归档包（受 401 单飞刷新保护）。
    */
   async downloadCheckpointArchive(
     checkpointId: string,
     params?: CheckpointDownloadParams,
     options?: RequestControlOptions
   ): Promise<Blob> {
-    const safeId = assertValidCheckpointId(checkpointId);
-    return this.requestBlob(appendQuery(this.endpoints.checkpointDownload(safeId), params), {
-      method: "GET",
-      signal: options?.signal
-    });
+    return this.checkpointAdmin.downloadCheckpointArchive(checkpointId, params, options);
+  }
+
+  /**
+   * 下载自包含 Checkpoint `.tar.gz` 归档包并解析文件名与 `X-Checkpoint-Sha256` 校验头（受 401 单飞刷新保护）。
+   */
+  async downloadCheckpointArchiveWithMeta(
+    checkpointId: string,
+    params?: CheckpointDownloadParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointArchiveDownloadResult> {
+    return this.checkpointAdmin.downloadCheckpointArchiveWithMeta(checkpointId, params, options);
   }
 
   /**
@@ -512,31 +536,26 @@ export class AgentClient {
     params?: EvolveRunListParams,
     options?: RequestControlOptions
   ): Promise<EvolveRunRecord[]> {
-    return this.requestJson<EvolveRunRecord[]>(
-      appendQuery(this.endpoints.evolveRuns, params),
-      { signal: options?.signal }
-    );
+    return this.checkpointAdmin.listEvolveRuns(params, options);
   }
-}
 
-const SAFE_CHECKPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-/**
- * 校验 Checkpoint ID，对齐后端安全标识符正则并拒绝路径穿越与 Git ref 危险形式（`..`、`.lock` 结尾、`.` 结尾）。
- */
-function assertValidCheckpointId(checkpointId: string): string {
-  if (
-    typeof checkpointId !== "string" ||
-    !SAFE_CHECKPOINT_ID_RE.test(checkpointId) ||
-    checkpointId.includes("..") ||
-    checkpointId.endsWith(".lock") ||
-    checkpointId.endsWith(".")
-  ) {
-    throw new AgentClientError(
-      "INVALID_CHECKPOINT_ID",
-      `非法的 checkpointId: ${JSON.stringify(checkpointId)}`,
-      { retryable: false }
-    );
+  /**
+   * 手动触发一条 Harness² 演进任务（受 401 单飞刷新保护）。
+   */
+  async triggerEvolveRun(
+    req?: TriggerEvolveRunRequest,
+    options?: RequestControlOptions
+  ): Promise<EvolveRunRecord> {
+    return this.checkpointAdmin.triggerEvolveRun(req, options);
   }
-  return checkpointId;
+
+  /**
+   * 取消指定的运行中 Harness² 演进任务（受 401 单飞刷新保护）。
+   */
+  async cancelEvolveRun(
+    evolveRunId: string,
+    options?: RequestControlOptions
+  ): Promise<CancelEvolveRunResponse> {
+    return this.checkpointAdmin.cancelEvolveRun(evolveRunId, options);
+  }
 }
