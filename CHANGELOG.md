@@ -2,6 +2,17 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.3.1] - 2026-12-30
+
+### 新增与修复
+- 依 `TidaltoLabs/agent-kit` 全仓严格锁步纪律，根工作区、`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 统一升版至 **`1.3.1`**（npm `latest=1.3.1`），依赖 `@tidaltolabs/agent-protocol` 对齐至 `^1.3.1`。
+- **`@tidaltolabs/agent-client`**：
+  - 新增并导出 `EvalSampleNote`、`EvalSetSummaryView`、`EvolveOutcomeSummary` 与 `EvolveTokenBreakdown` 强类型；
+  - 向后兼容扩展 `CheckpointEvalSummary`（补充 `diag`/`regression`/`holdout`、`baseline`、`bestCandidate`/`best_candidate`、`outcomes`、`tokenBreakdown`/`token_breakdown`，以及 `tool_error_rate`、`avg_steps`、`tokensUsed`/`tokens_used`、`costUsd`/`cost_usd`、`gateVerdict`/`gate_verdict` 可选只读字段）；
+  - 在 `EvolveRunRecord` 显式补充 `promptTokens`/`completionTokens`/`cachedTokens`/`reasoningTokens` 可选只读字段。
+- **`@tidaltolabs/agent-state`**：
+  - 在 `CheckpointConvergencePoint` 与 `normalizeCheckpointConvergencePoint` 支持可选透传 `reasoningTokens`/`reasoning_tokens`；新增零 DDL 回落读取逻辑，当顶层缺失或为 `null`/`undefined` 时回落读取 `evalSummary.token_breakdown.reasoning_tokens`（按 `acceptSnakeCase` 兼容 `eval_summary`、`tokenBreakdown` 与 `reasoningTokens`），并严格保持顶层优先及非负整数校验。
+
 ## [1.3.0] - 2026-12-29
 
 ### 正式版切正说明（GA）
