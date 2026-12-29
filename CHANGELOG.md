@@ -2,6 +2,13 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.3.0-rc.1] - 2026-12-29
+
+### 新增与修复
+- **`@tidaltolabs/agent-client`**：新增 5 个 Checkpoint / Evolve 管理端点（401 single-flight + Blob 下载 + `assertValidCheckpointId`），并在 `CanaryRoutingRule` 补齐 `superadminOnly` 与后端 1:1 对齐；收紧 `assertValidCheckpointId` 正则并覆盖 `updateRouting`。
+- **`@tidaltolabs/agent-state`**：新增 `CheckpointSeriesState`（严格保留 `null` 未评语义）与 `pickCheckpointProvenance` Pin-on-Ingress（拒空串/防撕裂元组）；完成 `conversation-session.ts` 模块化拆分（闭环 **O2**，零破坏性导出变更）。
+- 依 `TidaltoLabs/agent-kit` 全 9 仓 / 13 包严格锁步纪律，双包与根工作区统一升版至 `1.3.0-rc.1`，依赖 `@tidaltolabs/agent-protocol` 升至 `^1.3.0-rc.1`。
+
 ## [1.2.0] - 2026-12-21
 
 ### 正式版切正说明（GA）
