@@ -2,6 +2,13 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.3.0-rc.2] - 2026-12-29
+
+### 新增与对齐
+- **`@tidaltolabs/agent-client`**：新增独立轻量 `CheckpointAdminClient`（覆盖全部 11 个管理方法）与 `parseContentDispositionFilename`，支持 `downloadCheckpointArchiveWithMeta`（解析 `filename*` 与 `X-Checkpoint-Sha256`）、`unwrapResponse` 企业信封解包（兼容 `(raw, response) => unknown`）；`CheckpointStatus` 扩为 7 态（新增 `approved`）；`CanaryRoutingRule` 增补 `allowAttributes`；对齐嵌套 `CheckpointDetailResponse` / `CheckpointInspectionResponse`（新增导出 `CheckpointInspectionSurfaceFile` / `CheckpointInspectionSurfaceDiff`）及 `TriggerEvolveRunRequest` / `CancelEvolveRunResponse` 契约，并增补默认详情/检视/演进触发取消端点。
+- **`@tidaltolabs/agent-state`**：增强 `normalizeCheckpointSeriesState` 支持 `tenantScope` 过滤与 `triggerSource` 透传，新增纯判定函数 `detectOverfitSuspected` 过拟合嫌疑检测，严格保持未评项 `null` 不转 `0`。
+- 依 `TidaltoLabs/agent-kit` 全仓严格锁步纪律，双包与根工作区统一升版至 `1.3.0-rc.2`，依赖 `@tidaltolabs/agent-protocol` 升至 `^1.3.0-rc.2`。
+
 ## [1.3.0-rc.1] - 2026-12-29
 
 ### 新增与修复
