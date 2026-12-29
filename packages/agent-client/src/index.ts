@@ -40,6 +40,8 @@ export type {
   CheckpointInspectionParams,
   CheckpointInspectionPatch,
   CheckpointInspectionResponse,
+  CheckpointInspectionSurfaceDiff,
+  CheckpointInspectionSurfaceFile,
   CheckpointListParams,
   CheckpointListResult,
   CheckpointOrigin,

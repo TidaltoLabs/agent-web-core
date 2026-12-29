@@ -81,15 +81,21 @@ describe("RC2 · unwrapResponse 企业信封解包与非 200 转换", () => {
           code: 200,
           message: "ok",
           data: {
-            runtimeKey: "rt-main",
-            checkpointId: "ckpt_ok",
-            appVersion: "1.3.0",
-            appBaseCommit: "abc123",
-            contentSha256: "f".repeat(64),
-            status: "approved",
-            origin: "harness2_evolve",
-            reviewedByName: "张三",
-            archiveSha256: "e".repeat(64)
+            record: {
+              runtimeKey: "rt-main",
+              checkpointId: "ckpt_ok",
+              appVersion: "1.3.0",
+              appBaseCommit: "abc123",
+              contentSha256: "f".repeat(64),
+              status: "approved",
+              origin: "harness2_evolve",
+              reviewedByName: "张三",
+              archiveSha256: "e".repeat(64)
+            },
+            archiveAvailable: true,
+            archiveSha256: "e".repeat(64),
+            surfaceFileCount: 3,
+            patchCount: 1
           }
         });
       }
@@ -107,9 +113,12 @@ describe("RC2 · unwrapResponse 企业信封解包与非 200 转换", () => {
       runtimeKey: "rt-main",
       tenantScope: "tenant-a"
     });
-    expect(detail.status).toBe("approved");
-    expect(detail.reviewedByName).toBe("张三");
+    expect(detail.record.status).toBe("approved");
+    expect(detail.record.reviewedByName).toBe("张三");
+    expect(detail.archiveAvailable).toBe(true);
     expect(detail.archiveSha256).toBe("e".repeat(64));
+    expect(detail.surfaceFileCount).toBe(3);
+    expect(detail.patchCount).toBe(1);
     // 复用 CheckpointAdminClient 不得二次解包
     expect(unwrapSpy).toHaveBeenCalledTimes(1);
 
@@ -192,9 +201,15 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
             manifest: { version: 1 },
             evalReport: { gatePassed: false },
             evidenceMarkdown: "# 证据摘要",
-            patches: [{ name: "prompt.diff", path: "surface/prompt.md", content: "+line" }],
-            surfaceFiles: ["surface/prompt.md"],
-            surfaceDiff: "--- a\n+++ b",
+            patches: [{ path: "patches/prompt.diff", content: "+line" }],
+            surfaceFiles: [{ path: "surface/prompt.md", content: "# 提示词", size: 11 }],
+            surfaceDiff: {
+              hasParent: true,
+              added: ["surface/new.md"],
+              removed: [],
+              changed: ["surface/prompt.md"],
+              unifiedDiff: "--- parent/surface/prompt.md\n+++ current/surface/prompt.md\n@@ -1 +1 @@\n-old\n+new"
+            },
             truncated: true,
             truncationReasons: ["max_bytes_exceeded"],
             integritySha256: sha
@@ -211,13 +226,19 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
         }
         if (path.startsWith("/api/admin/checkpoints/ckpt_01")) {
           return {
-            runtimeKey: "rt-1",
-            checkpointId: "ckpt_01",
-            appVersion: "1.3.0",
-            appBaseCommit: "deadbeef",
-            contentSha256: sha,
-            status: "eval_passed",
-            origin: "harness2_evolve"
+            record: {
+              runtimeKey: "rt-1",
+              checkpointId: "ckpt_01",
+              appVersion: "1.3.0",
+              appBaseCommit: "deadbeef",
+              contentSha256: sha,
+              status: "eval_passed",
+              origin: "harness2_evolve"
+            },
+            archiveAvailable: false,
+            archiveSha256: null,
+            surfaceFileCount: 1,
+            patchCount: 1
           } as T;
         }
         if (path.startsWith("/api/admin/checkpoints")) {
@@ -237,7 +258,12 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
           } as T;
         }
         if (path.startsWith("/api/admin/evolve/runs/ev_run_1/cancel")) {
-          return { evolveRunId: "ev_run_1", cancelled: true, stage: "failed" } as T;
+          return {
+            evolveRunId: "ev_run_1",
+            cancelled: true,
+            stage: "failed",
+            message: "已接收取消请求"
+          } as T;
         }
         if (path.startsWith("/api/admin/evolve/runs") && init?.method === "POST") {
           return {
@@ -271,9 +297,11 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
     // 1. listCheckpoints
     expect(await admin.listCheckpoints({ runtimeKey: "rt-1", status: "approved" })).toEqual([]);
     // 2. getCheckpoint
-    expect((await admin.getCheckpoint("ckpt_01", { runtimeKey: "rt-1" })).checkpointId).toBe(
-      "ckpt_01"
-    );
+    const detail01 = await admin.getCheckpoint("ckpt_01", { runtimeKey: "rt-1" });
+    expect(detail01.record.checkpointId).toBe("ckpt_01");
+    expect(detail01.archiveAvailable).toBe(false);
+    expect(detail01.surfaceFileCount).toBe(1);
+    expect(detail01.patchCount).toBe(1);
     // 3. getCheckpointInspection
     const inspection = await admin.getCheckpointInspection("ckpt_01", {
       runtimeKey: "rt-1",
@@ -283,7 +311,16 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
     });
     expect(inspection.truncated).toBe(true);
     expect(inspection.truncationReasons).toEqual(["max_bytes_exceeded"]);
-    expect(inspection.patches?.[0]?.name).toBe("prompt.diff");
+    expect(inspection.patches?.[0]).toEqual({ path: "patches/prompt.diff", content: "+line" });
+    expect(inspection.surfaceFiles?.[0]).toEqual({
+      path: "surface/prompt.md",
+      content: "# 提示词",
+      size: 11
+    });
+    expect(inspection.surfaceDiff?.hasParent).toBe(true);
+    expect(inspection.surfaceDiff?.added).toEqual(["surface/new.md"]);
+    expect(inspection.surfaceDiff?.changed).toEqual(["surface/prompt.md"]);
+    expect(inspection.surfaceDiff?.unifiedDiff).toContain("+++ current/surface/prompt.md");
     expect(inspection.integritySha256).toBe(sha);
     expect(calls.at(-1)?.path).toBe(
       "/api/admin/checkpoints/ckpt_01/inspection?runtimeKey=rt-1&tenantScope=t-1&sections=manifest%2Cpatches&maxBytes=4096"
@@ -347,20 +384,27 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
 
     // 9. listEvolveRuns
     expect(await admin.listEvolveRuns({ runtimeKey: "rt-1" })).toEqual([]);
-    // 10. triggerEvolveRun
+    // 10. triggerEvolveRun（透传 reason 与 options）
     const triggered = await admin.triggerEvolveRun({
       runtimeKey: "rt-1",
       baseCheckpointId: "ckpt_01",
-      triggerSource: "manual_admin"
+      triggerSource: "manual_admin",
+      reason: "回放发现工具报错升高",
+      options: { dryRun: true, maxProbes: 4 }
     });
     expect(triggered.evolveRunId).toBe("ev_run_1");
     expect(triggered.triggerSource).toBe("manual_admin");
+    expect(calls.at(-1)?.body).toMatchObject({
+      reason: "回放发现工具报错升高",
+      options: { dryRun: true, maxProbes: 4 }
+    });
     await expect(
       admin.triggerEvolveRun({ baseCheckpointId: "../bad" })
     ).rejects.toMatchObject({ code: "INVALID_CHECKPOINT_ID" });
-    // 11. cancelEvolveRun
+    // 11. cancelEvolveRun（含 message 字段）
     const cancelled = await admin.cancelEvolveRun("ev_run_1");
     expect(cancelled.cancelled).toBe(true);
+    expect(cancelled.message).toBe("已接收取消请求");
     await expect(admin.cancelEvolveRun("../bad")).rejects.toMatchObject({
       code: "INVALID_EVOLVE_RUN_ID"
     });
@@ -382,7 +426,7 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
         });
       }
       if (url.includes("/evolve/runs/ev_9/cancel")) {
-        return Response.json({ evolveRunId: "ev_9", cancelled: true });
+        return Response.json({ evolveRunId: "ev_9", cancelled: true, message: null });
       }
       if (url.endsWith("/evolve/runs") && init?.method === "POST") {
         return Response.json({
@@ -394,20 +438,26 @@ describe("RC2 · 独立 CheckpointAdminClient 桥梁模式与全部 11 个管理
       }
       if (url.includes("/checkpoints/ckpt_a")) {
         return Response.json({
-          runtimeKey: "rt-a",
-          checkpointId: "ckpt_a",
-          appVersion: "1.3.0",
-          appBaseCommit: "1234",
-          contentSha256: "b".repeat(64),
-          status: "approved",
-          origin: "manual"
+          record: {
+            runtimeKey: "rt-a",
+            checkpointId: "ckpt_a",
+            appVersion: "1.3.0",
+            appBaseCommit: "1234",
+            contentSha256: "b".repeat(64),
+            status: "approved",
+            origin: "manual"
+          },
+          archiveAvailable: false,
+          archiveSha256: null,
+          surfaceFileCount: 0,
+          patchCount: 0
         });
       }
       return new Response("not found", { status: 404 });
     };
 
     const client = new AgentClient({ baseUrl: "https://api.example.com", fetchImpl: mockFetch });
-    expect((await client.getCheckpoint("ckpt_a")).status).toBe("approved");
+    expect((await client.getCheckpoint("ckpt_a")).record.status).toBe("approved");
     expect((await client.getCheckpointInspection("ckpt_a", { sections: "manifest" })).truncated).toBe(
       false
     );

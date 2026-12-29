@@ -73,11 +73,14 @@ export interface CheckpointDetailParams {
 }
 
 /**
- * Checkpoint 详情响应体（兼容扁平记录与可选扩展详情字段）。
+ * Checkpoint 详情响应体（对齐后端 `CheckpointDetailResponse` 嵌套结构）。
  */
-export interface CheckpointDetailResponse extends CheckpointRecord {
-  readonly evalReport?: Readonly<Record<string, unknown>> | null;
-  readonly manifest?: Readonly<Record<string, unknown>> | null;
+export interface CheckpointDetailResponse {
+  readonly record: CheckpointRecord;
+  readonly archiveAvailable: boolean;
+  readonly archiveSha256?: string | null;
+  readonly surfaceFileCount: number;
+  readonly patchCount: number;
   readonly [key: string]: unknown;
 }
 
@@ -94,12 +97,35 @@ export interface CheckpointInspectionParams {
 }
 
 /**
- * Checkpoint 检查接口返回的补丁条目。
+ * Checkpoint 检查接口返回的补丁条目（对齐后端 `{ path, content }` 线格式）。
  */
 export interface CheckpointInspectionPatch {
-  readonly name: string;
-  readonly path?: string | null;
+  readonly path: string;
   readonly content: string;
+  readonly size?: number;
+  readonly truncated?: boolean;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Checkpoint 检查接口返回的表面文件预览条目（对齐后端 `{ path, content, size }`）。
+ */
+export interface CheckpointInspectionSurfaceFile {
+  readonly path: string;
+  readonly content: string;
+  readonly size: number;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * Checkpoint 检查接口返回的声明式表面差异摘要（对齐后端 `surfaceDiff` 对象）。
+ */
+export interface CheckpointInspectionSurfaceDiff {
+  readonly hasParent: boolean;
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+  readonly changed: readonly string[];
+  readonly unifiedDiff: string;
   readonly [key: string]: unknown;
 }
 
@@ -113,8 +139,8 @@ export interface CheckpointInspectionResponse {
   readonly evalReport?: Readonly<Record<string, unknown>> | null;
   readonly evidenceMarkdown?: string | null;
   readonly patches?: readonly CheckpointInspectionPatch[];
-  readonly surfaceFiles?: readonly string[];
-  readonly surfaceDiff?: string | null;
+  readonly surfaceFiles?: readonly CheckpointInspectionSurfaceFile[];
+  readonly surfaceDiff?: CheckpointInspectionSurfaceDiff | null;
   readonly truncated?: boolean;
   readonly truncationReasons?: readonly string[];
   readonly integritySha256?: string | null;
@@ -289,7 +315,7 @@ export interface CheckpointArchiveDownloadResult {
 }
 
 /**
- * 手动触发 Harness² 演进任务请求体。
+ * 手动触发 Harness² 演进任务请求体（对齐后端 `TriggerEvolveRunBody`）。
  */
 export interface TriggerEvolveRunRequest {
   readonly runtimeKey?: string;
@@ -297,17 +323,21 @@ export interface TriggerEvolveRunRequest {
   readonly appVersion?: string;
   readonly baseCheckpointId?: string | null;
   readonly triggerSource?: string;
+  readonly reason?: string;
+  readonly options?: Readonly<Record<string, unknown>>;
+  /** @deprecated 请改用 `reason` / `options`（后端默认忽略 `metadata`）。 */
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly [key: string]: unknown;
 }
 
 /**
- * 取消演进任务响应体。
+ * 取消演进任务响应体（对齐后端 `CancelEvolveRunResponse`）。
  */
 export interface CancelEvolveRunResponse {
   readonly evolveRunId?: string;
   readonly cancelled: boolean;
-  readonly stage?: EvolveRunStage | string;
+  readonly stage?: EvolveRunStage | string | null;
+  readonly message?: string | null;
   readonly [key: string]: unknown;
 }
 
