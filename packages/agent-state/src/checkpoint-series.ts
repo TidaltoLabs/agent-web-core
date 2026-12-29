@@ -1,0 +1,358 @@
+import type { EvolveRunRecord, EvolveRunStage } from "@tidaltolabs/agent-client";
+import { isPlainRecord } from "./turn-clone.js";
+
+export type { EvolveRunRecord, EvolveRunStage };
+
+/**
+ * 单个演进运行点在三线收敛曲线中的归一化表示（未评分项严格保持 `null`，禁止伪造为 `0`）。
+ */
+export interface CheckpointConvergencePoint {
+  readonly index: number;
+  readonly evolveRunId: string;
+  readonly label: string;
+  readonly stage: EvolveRunStage | string;
+  readonly startedAt: string | null;
+  readonly finishedAt: string | null;
+  readonly baseCheckpointId: string | null;
+  readonly resultCheckpointId: string | null;
+  readonly diagScore: number | null;
+  readonly regressionScore: number | null;
+  readonly holdoutScore: number | null;
+  readonly toolErrorRate: number | null;
+  readonly avgSteps: number | null;
+  readonly promptChars: number | null;
+  readonly tokensUsed: number;
+  readonly costUsd: number;
+}
+
+/**
+ * 单个数值指标在演进序列上的统计摘要（仅基于非 `null` 已评分点计算）。
+ */
+export interface ConvergenceMetricSummary {
+  /** 有效（非 `null`）样本数。 */
+  readonly count: number;
+  /** 最新有效样本值（无有效样本时为 `null`）。 */
+  readonly latest: number | null;
+  /** 最小有效样本值（无有效样本时为 `null`）。 */
+  readonly min: number | null;
+  /** 最大有效样本值（无有效样本时为 `null`）。 */
+  readonly max: number | null;
+  /** 末值减首值的变化量（少于 2 个有效样本时为 `null`）。 */
+  readonly delta: number | null;
+}
+
+/**
+ * Checkpoint 演进序列与三线收敛摘要状态。
+ */
+export interface CheckpointSeriesState {
+  readonly runtimeKey: string | null;
+  readonly appVersion: string | null;
+  readonly points: readonly CheckpointConvergencePoint[];
+  readonly summary: {
+    readonly diagScore: ConvergenceMetricSummary;
+    readonly regressionScore: ConvergenceMetricSummary;
+    readonly holdoutScore: ConvergenceMetricSummary;
+    readonly toolErrorRate: ConvergenceMetricSummary;
+    readonly avgSteps: ConvergenceMetricSummary;
+    readonly promptChars: ConvergenceMetricSummary;
+    readonly totalTokensUsed: number;
+    readonly totalCostUsd: number;
+  };
+}
+
+/**
+ * 适合直接喂给图表层的三线及辅助指标折线数据（保留 `null` 断点，严禁补 `0`）。
+ */
+export interface ConvergenceSeriesLines {
+  readonly labels: readonly string[];
+  readonly diagScore: readonly (number | null)[];
+  readonly regressionScore: readonly (number | null)[];
+  readonly holdoutScore: readonly (number | null)[];
+  readonly toolErrorRate: readonly (number | null)[];
+  readonly avgSteps: readonly (number | null)[];
+  readonly promptChars: readonly (number | null)[];
+  readonly gradedCounts: {
+    readonly diagScore: number;
+    readonly regressionScore: number;
+    readonly holdoutScore: number;
+    readonly toolErrorRate: number;
+    readonly avgSteps: number;
+    readonly promptChars: number;
+  };
+}
+
+/**
+ * 三线收敛序列归一化可选参数。
+ */
+export interface NormalizeCheckpointSeriesOptions {
+  /** 过滤指定运行时标识（传入时仅保留匹配的运行记录）。 */
+  readonly runtimeKey?: string;
+  /** 过滤指定业务世代版本（传入时仅保留匹配的运行记录）。 */
+  readonly appVersion?: string;
+  /** 是否兼容 `snake_case` 原始字段（默认 `true`；显式 `camelCase` 优先）。 */
+  readonly acceptSnakeCase?: boolean;
+  /** 是否按 `startedAt` 升序排列（默认 `true`；无时间戳记录保持原始相对顺序）。 */
+  readonly sortByTime?: boolean;
+}
+
+/**
+ * 严格将候选值转换为有限数字或 `null`：
+ * - `null`、`undefined`、空/纯空白字符串、布尔值、`NaN`、`Infinity` 一律返回 `null`（严禁伪造为 `0`）；
+ * - 合法数字 `0` 或十进制数字字符串（如 PG `NUMERIC` 序列化的 `"0.8500"` / `"0"`）准确还原为对应数字。
+ */
+export function toNullableFiniteScore(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function readDual(
+  src: Readonly<Record<string, unknown>>,
+  camelKey: string,
+  snakeKey: string,
+  acceptSnakeCase: boolean
+): unknown {
+  if (Object.hasOwn(src, camelKey) && src[camelKey] !== undefined) {
+    return src[camelKey];
+  }
+  if (acceptSnakeCase && Object.hasOwn(src, snakeKey) && src[snakeKey] !== undefined) {
+    return src[snakeKey];
+  }
+  return undefined;
+}
+
+function toNullableString(raw: unknown): string | null {
+  return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+}
+
+function toNonNegativeCounter(raw: unknown): number {
+  const num = toNullableFiniteScore(raw);
+  return num !== null && num >= 0 ? num : 0;
+}
+
+function toTimestampMs(iso: string | null): number | null {
+  if (!iso) {
+    return null;
+  }
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * 对单条指标序列计算排除 `null` 后的统计摘要（零有效样本时全部统计值为 `null`）。
+ */
+function summarizeMetric(values: readonly (number | null)[]): ConvergenceMetricSummary {
+  let count = 0;
+  let first: number | null = null;
+  let latest: number | null = null;
+  let min: number | null = null;
+  let max: number | null = null;
+  for (const val of values) {
+    if (val === null || !Number.isFinite(val)) {
+      continue;
+    }
+    count += 1;
+    if (first === null) {
+      first = val;
+    }
+    latest = val;
+    if (min === null || val < min) {
+      min = val;
+    }
+    if (max === null || val > max) {
+      max = val;
+    }
+  }
+  return {
+    count,
+    latest,
+    min,
+    max,
+    delta: count >= 2 && first !== null && latest !== null ? latest - first : null
+  };
+}
+
+/**
+ * 将单条原始演进记录（兼容 `camelCase` 与 PG 参考表 `snake_case`）归一化为收敛点。
+ */
+export function normalizeCheckpointConvergencePoint(
+  raw: EvolveRunRecord | Readonly<Record<string, unknown>>,
+  index: number,
+  options?: Pick<NormalizeCheckpointSeriesOptions, "acceptSnakeCase">
+): CheckpointConvergencePoint {
+  const acceptSnakeCase = options?.acceptSnakeCase ?? true;
+  const src: Readonly<Record<string, unknown>> = isPlainRecord(raw) ? raw : {};
+  const evolveRunId = String(readDual(src, "evolveRunId", "evolve_run_id", acceptSnakeCase) ?? "");
+  const resultCheckpointId = toNullableString(
+    readDual(src, "resultCheckpointId", "result_checkpoint_id", acceptSnakeCase)
+  );
+  const baseCheckpointId = toNullableString(
+    readDual(src, "baseCheckpointId", "base_checkpoint_id", acceptSnakeCase)
+  );
+  const startedAt = toNullableString(readDual(src, "startedAt", "started_at", acceptSnakeCase));
+  const finishedAt = toNullableString(readDual(src, "finishedAt", "finished_at", acceptSnakeCase));
+  const stageRaw = src.stage;
+  const stage = typeof stageRaw === "string" && stageRaw.trim().length > 0 ? stageRaw : "collecting";
+  const label = resultCheckpointId || evolveRunId || `#${index + 1}`;
+  const rawPromptChars = toNullableFiniteScore(
+    readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
+  );
+
+  return {
+    index,
+    evolveRunId,
+    label,
+    stage,
+    startedAt,
+    finishedAt,
+    baseCheckpointId,
+    resultCheckpointId,
+    diagScore: toNullableFiniteScore(readDual(src, "diagScore", "diag_score", acceptSnakeCase)),
+    regressionScore: toNullableFiniteScore(
+      readDual(src, "regressionScore", "regression_score", acceptSnakeCase)
+    ),
+    holdoutScore: toNullableFiniteScore(
+      readDual(src, "holdoutScore", "holdout_score", acceptSnakeCase)
+    ),
+    toolErrorRate: toNullableFiniteScore(
+      readDual(src, "toolErrorRate", "tool_error_rate", acceptSnakeCase)
+    ),
+    avgSteps: toNullableFiniteScore(readDual(src, "avgSteps", "avg_steps", acceptSnakeCase)),
+    promptChars: rawPromptChars !== null ? Math.round(rawPromptChars) : null,
+    tokensUsed: Math.round(
+      toNonNegativeCounter(readDual(src, "tokensUsed", "tokens_used", acceptSnakeCase))
+    ),
+    costUsd: toNonNegativeCounter(readDual(src, "costUsd", "cost_usd", acceptSnakeCase))
+  };
+}
+
+/**
+ * 纯函数：将演进任务列表归一化为不可变 `CheckpointSeriesState`。
+ * - 严格保持未评分指标为 `null`，不伪造为 `0`；
+ * - 默认按 `startedAt` 升序排列（无时间戳或时间相同记录保持原序稳定）。
+ */
+export function normalizeCheckpointSeriesState(
+  runs: ReadonlyArray<EvolveRunRecord | Readonly<Record<string, unknown>>>,
+  options: NormalizeCheckpointSeriesOptions = {}
+): CheckpointSeriesState {
+  const acceptSnakeCase = options.acceptSnakeCase ?? true;
+  const sortByTime = options.sortByTime ?? true;
+
+  const filtered: Array<{
+    raw: Readonly<Record<string, unknown>>;
+    originIndex: number;
+    runtimeKey: string | null;
+    appVersion: string | null;
+    ts: number | null;
+  }> = [];
+
+  for (let i = 0; i < runs.length; i += 1) {
+    const item = runs[i];
+    if (!isPlainRecord(item)) {
+      continue;
+    }
+    const rk = toNullableString(readDual(item, "runtimeKey", "runtime_key", acceptSnakeCase));
+    const av = toNullableString(readDual(item, "appVersion", "app_version", acceptSnakeCase));
+    if (options.runtimeKey && rk !== options.runtimeKey) {
+      continue;
+    }
+    if (options.appVersion && av !== options.appVersion) {
+      continue;
+    }
+    const startedAt = toNullableString(readDual(item, "startedAt", "started_at", acceptSnakeCase));
+    filtered.push({
+      raw: item,
+      originIndex: i,
+      runtimeKey: rk,
+      appVersion: av,
+      ts: toTimestampMs(startedAt)
+    });
+  }
+
+  if (sortByTime) {
+    filtered.sort((a, b) => {
+      if (a.ts !== null && b.ts !== null && a.ts !== b.ts) {
+        return a.ts - b.ts;
+      }
+      if (a.ts !== null && b.ts === null) {
+        return -1;
+      }
+      if (a.ts === null && b.ts !== null) {
+        return 1;
+      }
+      return a.originIndex - b.originIndex;
+    });
+  }
+
+  const points = filtered.map((entry, idx) =>
+    normalizeCheckpointConvergencePoint(entry.raw, idx, { acceptSnakeCase })
+  );
+
+  const diagSummary = summarizeMetric(points.map((p) => p.diagScore));
+  const regSummary = summarizeMetric(points.map((p) => p.regressionScore));
+  const holdoutSummary = summarizeMetric(points.map((p) => p.holdoutScore));
+  const toolErrSummary = summarizeMetric(points.map((p) => p.toolErrorRate));
+  const avgStepsSummary = summarizeMetric(points.map((p) => p.avgSteps));
+  const promptCharsSummary = summarizeMetric(points.map((p) => p.promptChars));
+
+  let totalTokensUsed = 0;
+  let totalCostUsd = 0;
+  for (const pt of points) {
+    totalTokensUsed += pt.tokensUsed;
+    totalCostUsd += pt.costUsd;
+  }
+
+  const resolvedRuntimeKey = options.runtimeKey ?? filtered.find((e) => e.runtimeKey)?.runtimeKey ?? null;
+  const resolvedAppVersion = options.appVersion ?? filtered.find((e) => e.appVersion)?.appVersion ?? null;
+
+  return {
+    runtimeKey: resolvedRuntimeKey,
+    appVersion: resolvedAppVersion,
+    points,
+    summary: {
+      diagScore: diagSummary,
+      regressionScore: regSummary,
+      holdoutScore: holdoutSummary,
+      toolErrorRate: toolErrSummary,
+      avgSteps: avgStepsSummary,
+      promptChars: promptCharsSummary,
+      totalTokensUsed,
+      totalCostUsd
+    }
+  };
+}
+
+/**
+ * 从 `CheckpointSeriesState` 提取三线（诊断/回归/Holdout）及辅助监控折线序列。
+ * 保留所有 `null` 断点，供 ECharts / 图表层按断点渲染，严禁将未评分项转为 `0`。
+ */
+export function buildConvergenceSeriesLines(
+  series: CheckpointSeriesState
+): ConvergenceSeriesLines {
+  return {
+    labels: series.points.map((p) => p.label),
+    diagScore: series.points.map((p) => p.diagScore),
+    regressionScore: series.points.map((p) => p.regressionScore),
+    holdoutScore: series.points.map((p) => p.holdoutScore),
+    toolErrorRate: series.points.map((p) => p.toolErrorRate),
+    avgSteps: series.points.map((p) => p.avgSteps),
+    promptChars: series.points.map((p) => p.promptChars),
+    gradedCounts: {
+      diagScore: series.summary.diagScore.count,
+      regressionScore: series.summary.regressionScore.count,
+      holdoutScore: series.summary.holdoutScore.count,
+      toolErrorRate: series.summary.toolErrorRate.count,
+      avgSteps: series.summary.avgSteps.count,
+      promptChars: series.summary.promptChars.count
+    }
+  };
+}

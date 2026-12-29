@@ -4,6 +4,18 @@ import type {
   ToolAuditRecord,
   TurnAuditRecord
 } from "@tidaltolabs/agent-protocol";
+import type {
+  CheckpointDownloadParams,
+  CheckpointListParams,
+  CheckpointRecord,
+  CheckpointReviewRequest,
+  CheckpointReviewResponse,
+  EvolveRunListParams,
+  EvolveRunRecord,
+  RoutingQueryParams,
+  RuntimeRoutingPolicy,
+  UpdateRoutingRequest
+} from "./checkpoint-types.js";
 import {
   DEFAULT_ENDPOINTS,
   appendQuery,
@@ -28,6 +40,7 @@ import {
   type StreamRunOptions,
   type UpdateConversationRequest
 } from "./endpoints.js";
+import { AgentClientError } from "./errors.js";
 import { AgentHttpTransport } from "./http-transport.js";
 import { MemorySeqCheckpointStore, type SeqCheckpointStore } from "./seq-store.js";
 import { SseStreamRunner } from "./sse-stream.js";
@@ -414,4 +427,103 @@ export class AgentClient {
       ...init
     });
   }
+
+  /**
+   * 列出指定运行时/租户域下的 Checkpoint 版本列表（受 401 单飞刷新保护）。
+   */
+  async listCheckpoints(
+    params?: CheckpointListParams,
+    options?: RequestControlOptions
+  ): Promise<CheckpointRecord[]> {
+    return this.requestJson<CheckpointRecord[]>(
+      appendQuery(this.endpoints.checkpoints, params),
+      { signal: options?.signal }
+    );
+  }
+
+  /**
+   * 查询指定运行时/租户域当前的 Checkpoint 路由与灰度策略（受 401 单飞刷新保护）。
+   */
+  async getRouting(
+    params?: RoutingQueryParams,
+    options?: RequestControlOptions
+  ): Promise<RuntimeRoutingPolicy> {
+    return this.requestJson<RuntimeRoutingPolicy>(
+      appendQuery(this.endpoints.routing, params),
+      { signal: options?.signal }
+    );
+  }
+
+  /**
+   * 切换指定运行时的活跃 Checkpoint 路由指针或灰度规则（受 401 单飞刷新保护）。
+   */
+  async updateRouting(
+    req: UpdateRoutingRequest,
+    options?: RequestControlOptions
+  ): Promise<RuntimeRoutingPolicy> {
+    return this.requestJson<RuntimeRoutingPolicy>(this.endpoints.routing, {
+      method: "PUT",
+      body: JSON.stringify(req),
+      signal: options?.signal
+    });
+  }
+
+  /**
+   * 提交 Checkpoint 人工审阅决定（Approve / Reject 附理由；受 401 单飞刷新保护）。
+   */
+  async reviewCheckpoint(
+    checkpointId: string,
+    req: CheckpointReviewRequest,
+    options?: RequestControlOptions
+  ): Promise<CheckpointReviewResponse> {
+    const safeId = assertValidCheckpointId(checkpointId);
+    return this.requestJson<CheckpointReviewResponse>(this.endpoints.checkpointReview(safeId), {
+      method: "POST",
+      body: JSON.stringify(req),
+      signal: options?.signal
+    });
+  }
+
+  /**
+   * 以 Blob 形式下载自包含 Checkpoint `.tar.gz` 归档包（复用 `requestBlob`，受 401 单飞刷新保护）。
+   */
+  async downloadCheckpointArchive(
+    checkpointId: string,
+    params?: CheckpointDownloadParams,
+    options?: RequestControlOptions
+  ): Promise<Blob> {
+    const safeId = assertValidCheckpointId(checkpointId);
+    return this.requestBlob(appendQuery(this.endpoints.checkpointDownload(safeId), params), {
+      method: "GET",
+      signal: options?.signal
+    });
+  }
+
+  /**
+   * 查询 Harness² 演进任务可观测列表（含三集得分、报错率与常驻字符数；受 401 单飞刷新保护）。
+   */
+  async listEvolveRuns(
+    params?: EvolveRunListParams,
+    options?: RequestControlOptions
+  ): Promise<EvolveRunRecord[]> {
+    return this.requestJson<EvolveRunRecord[]>(
+      appendQuery(this.endpoints.evolveRuns, params),
+      { signal: options?.signal }
+    );
+  }
+}
+
+/**
+ * 校验并规范化 Checkpoint ID，拒绝空串与路径穿越特征。
+ */
+function assertValidCheckpointId(checkpointId: string): string {
+  const trimmed = checkpointId.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..")) {
+    throw new AgentClientError(
+      "INVALID_CHECKPOINT_ID",
+      `非法的 checkpointId: ${JSON.stringify(checkpointId)}`,
+      { retryable: false }
+    );
+  }
+  return trimmed;
 }

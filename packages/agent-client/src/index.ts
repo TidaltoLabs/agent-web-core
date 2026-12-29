@@ -22,6 +22,24 @@ export {
   type UpdateConversationRequest
 } from "./client.js";
 export { AgentClientError, SseStreamInterruptedError } from "./errors.js";
+export type {
+  CanaryRoutingRule,
+  CheckpointDownloadParams,
+  CheckpointEvalSummary,
+  CheckpointListParams,
+  CheckpointOrigin,
+  CheckpointRecord,
+  CheckpointReviewDecision,
+  CheckpointReviewRequest,
+  CheckpointReviewResponse,
+  CheckpointStatus,
+  EvolveRunListParams,
+  EvolveRunRecord,
+  EvolveRunStage,
+  RoutingQueryParams,
+  RuntimeRoutingPolicy,
+  UpdateRoutingRequest
+} from "./checkpoint-types.js";
 export {
   MemorySeqCheckpointStore,
   SessionStorageSeqStore,

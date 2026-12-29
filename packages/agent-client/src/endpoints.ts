@@ -139,6 +139,12 @@ export interface AgentClientEndpoints {
   tasks: string;
   cancelTask: (taskUid: string) => string;
   artifact: (artifactUid: string) => string;
+  /** 可选 Checkpoint 管理与演进可观测端点（需服务端开启 `include_evolve_admin`）。 */
+  checkpoints: string;
+  checkpointDownload: (checkpointId: string) => string;
+  checkpointReview: (checkpointId: string) => string;
+  routing: string;
+  evolveRuns: string;
 }
 
 export interface AgentClientOptions {
@@ -180,7 +186,12 @@ export const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
   toolAudits: "/audits/tools",
   tasks: "/tasks",
   cancelTask: (taskUid) => `/tasks/${encodeURIComponent(taskUid)}/cancel`,
-  artifact: (artifactUid) => `/artifacts/${encodeURIComponent(artifactUid)}`
+  artifact: (artifactUid) => `/artifacts/${encodeURIComponent(artifactUid)}`,
+  checkpoints: "/checkpoints",
+  checkpointDownload: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}/download`,
+  checkpointReview: (checkpointId) => `/checkpoints/${encodeURIComponent(checkpointId)}/review`,
+  routing: "/routing",
+  evolveRuns: "/evolve/runs"
 };
 
 /**

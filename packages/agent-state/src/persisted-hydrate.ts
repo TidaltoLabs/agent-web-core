@@ -16,6 +16,7 @@ import {
   type TurnSnapshot
 } from "@tidaltolabs/agent-protocol";
 import { deepClone, isPlainRecord } from "./turn-clone.js";
+import { pickCheckpointProvenance } from "./turn-reducers-helpers.js";
 import {
   CUSTOM_ARTIFACT_ALL_KEYS,
   CUSTOM_ARTIFACT_CAMEL_KEYS,
@@ -486,6 +487,7 @@ export function normalizePersistedTurnSnapshot(
   }
 
   const resolvedLastSeq = toNonNegativeInt(lastSeqField.value);
+  const provenancePatch = pickCheckpointProvenance([src, normalizedTelemetry], acceptSnakeCase);
   const snapshot: TurnSnapshot = {
     runId: String(runId.value ?? ""),
     conversationUid: String(conversationUid.value ?? ""),
@@ -534,7 +536,8 @@ export function normalizePersistedTurnSnapshot(
     usage: normalizeUsage(src.usage, acceptSnakeCase),
     telemetry: normalizedTelemetry,
     error: normalizedError,
-    ...(resolvedLastSeq !== null ? { lastSeq: resolvedLastSeq } : {})
+    ...(resolvedLastSeq !== null ? { lastSeq: resolvedLastSeq } : {}),
+    ...provenancePatch
   };
   return snapshot;
 }

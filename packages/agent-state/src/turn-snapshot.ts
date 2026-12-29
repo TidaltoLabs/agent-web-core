@@ -13,6 +13,7 @@ import {
   type TurnSnapshot
 } from "@tidaltolabs/agent-protocol";
 import { deepClone, isPlainRecord } from "./turn-clone.js";
+import { pickCheckpointProvenance } from "./turn-reducers-helpers.js";
 import type {
   ChartArtifactView,
   CustomArtifactView,
@@ -611,8 +612,17 @@ export function hydrateTurnState(
         optObj?.fallbackStatus
       );
 
+  const provenancePatch = pickCheckpointProvenance(
+    [
+      snapshot as unknown as Readonly<Record<string, unknown>>,
+      isPlainRecord(snapshot.telemetry) ? snapshot.telemetry : undefined
+    ],
+    acceptSnakeTransitions
+  );
+
   return {
     runId: snapshot.runId || null,
+    ...provenancePatch,
     conversationUid: snapshot.conversationUid || null,
     mode: snapshot.mode || null,
     resumedFromSeq: null,
@@ -668,6 +678,7 @@ export function hydrateTurnState(
  * 将前端 `TurnViewState` 反向脱水为可持久化的标准 `TurnSnapshot`（与 `hydrateTurnState` 对称）。
  */
 export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
+  const provenancePatch = pickCheckpointProvenance([view]);
   return {
     runId: view.runId ?? "",
     conversationUid: view.conversationUid ?? "",
@@ -771,7 +782,8 @@ export function dehydrateTurnState(view: TurnViewState): TurnSnapshot {
     totalSteps: view.totalSteps ?? null,
     usage: deepClone(view.usage),
     telemetry: view.telemetry ? deepClone(view.telemetry) : null,
-    error: view.error ? { ...view.error } : null
+    error: view.error ? { ...view.error } : null,
+    ...provenancePatch
   };
 }
 

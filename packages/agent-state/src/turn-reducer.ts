@@ -27,6 +27,7 @@ import {
   finalizeRunningSteps,
   isTerminalPhase,
   isTerminalTurnState,
+  pickCheckpointProvenance,
   shouldRescanPlaceholders
 } from "./turn-reducers-helpers.js";
 import {
@@ -51,6 +52,7 @@ export {
 } from "./turn-snapshot.js";
 export type {
   ChartArtifactView,
+  CheckpointProvenanceFields,
   ContextCompactedView,
   CustomArtifactView,
   DeliverableDedupeResult,
@@ -166,11 +168,19 @@ function applyRunStarted(
     conversationUid: _c,
     mode: _m,
     resumedFromSeq: _rf,
+    runtimeKey: _rk,
+    checkpointId: _cid,
+    checkpointSha: _csha,
     ...extraPayload
-  } = p;
+  } = p as RunStartedPayload & Readonly<Record<string, unknown>>;
+  const provenancePatch = pickCheckpointProvenance([
+    isSameRunResume ? state : undefined,
+    p as Readonly<Record<string, unknown>>
+  ]);
   const clonedExtra = Object.keys(extraPayload).length > 0 ? deepClone(extraPayload) : undefined;
   return {
     ...baseState,
+    ...provenancePatch,
     runId: p.runId,
     conversationUid: p.conversationUid,
     mode: p.mode,
@@ -244,6 +254,14 @@ function applyDone(
 ): TurnViewState {
   const cleaned = cleanDanglingContent(state.content, state.chartsById, state.customArtifactsById);
   const isCircuitBreaker = p.finishReason === "circuit_breaker";
+  const nextTelemetry = state.telemetry ?? (isPlainRecord(p.telemetry) ? deepClone(p.telemetry) : null);
+  // Pin-on-Ingress：既有已锁定值绝不被后续 done 帧覆写，仅按 state -> done -> done.telemetry 补空
+  const provenancePatch = pickCheckpointProvenance([
+    state,
+    p as unknown as Readonly<Record<string, unknown>>,
+    isPlainRecord(p.telemetry) ? p.telemetry : undefined,
+    state.telemetry
+  ]);
   let resolvedPhase: TurnPhase;
   let nextStatus: TurnPhaseStatus;
   if (isTerminalTurnState(state)) {
@@ -260,6 +278,7 @@ function applyDone(
     const hasUsage = Object.keys(state.usage).length > 0;
     return {
       ...nextBase,
+      ...provenancePatch,
       status: nextStatus,
       phase: resolvedPhase,
       transitions: state.transitions,
@@ -272,7 +291,7 @@ function applyDone(
       totalMs: state.totalMs ?? p.totalMs ?? null,
       totalSteps: state.totalSteps ?? p.totalSteps ?? null,
       usage: hasUsage ? state.usage : (isPlainRecord(p.usage) ? deepClone(p.usage) : {}),
-      telemetry: state.telemetry ?? (isPlainRecord(p.telemetry) ? deepClone(p.telemetry) : null),
+      telemetry: nextTelemetry,
       thinking: autoCollapseThinking(state.thinking)
     };
   }
@@ -295,6 +314,7 @@ function applyDone(
   const finalizedSteps = finalizeRunningSteps(state.steps, resolvedPhase === "failed" ? "error" : "warn");
   return {
     ...nextBase,
+    ...provenancePatch,
     status: nextStatus,
     phase: resolvedPhase,
     transitions: state.transitions,

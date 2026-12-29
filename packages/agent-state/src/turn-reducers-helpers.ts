@@ -11,12 +11,74 @@ import {
 import { deepClone, isPlainRecord } from "./turn-clone.js";
 import type {
   ChartArtifactView,
+  CheckpointProvenanceFields,
   CustomArtifactView,
   StepCardView,
   ThinkingView,
   TurnPhaseStatus,
   TurnViewState
 } from "./turn-types.js";
+
+function readProvenanceString(
+  src: Readonly<Record<string, unknown>> | null | undefined,
+  camelKey: "runtimeKey" | "checkpointId" | "checkpointSha",
+  snakeKey: "runtime_key" | "checkpoint_id" | "checkpoint_sha",
+  acceptSnakeCase: boolean
+): string | undefined {
+  if (!src) {
+    return undefined;
+  }
+  const camelVal = Object.hasOwn(src, camelKey) ? src[camelKey] : undefined;
+  if (typeof camelVal === "string") {
+    return camelVal;
+  }
+  if (acceptSnakeCase) {
+    const snakeVal = Object.hasOwn(src, snakeKey) ? src[snakeKey] : undefined;
+    if (typeof snakeVal === "string") {
+      return snakeVal;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 按优先级合并可选 Checkpoint 溯源三字段（遵守 Pin-on-Ingress：靠前来源已锁定的字符串绝不被后续来源覆写）。
+ * 未命中任何合法字符串时返回空对象，绝不写入 `null`/`undefined` 键，确保与 v1.2.0 字节级零 diff。
+ */
+export function pickCheckpointProvenance(
+  sources: ReadonlyArray<Readonly<Record<string, unknown>> | CheckpointProvenanceFields | null | undefined>,
+  acceptSnakeCase = false
+): CheckpointProvenanceFields {
+  let runtimeKey: string | undefined;
+  let checkpointId: string | undefined;
+  let checkpointSha: string | undefined;
+  for (const src of sources) {
+    const rec = src as Readonly<Record<string, unknown>> | null | undefined;
+    if (runtimeKey === undefined) {
+      runtimeKey = readProvenanceString(rec, "runtimeKey", "runtime_key", acceptSnakeCase);
+    }
+    if (checkpointId === undefined) {
+      checkpointId = readProvenanceString(rec, "checkpointId", "checkpoint_id", acceptSnakeCase);
+    }
+    if (checkpointSha === undefined) {
+      checkpointSha = readProvenanceString(rec, "checkpointSha", "checkpoint_sha", acceptSnakeCase);
+    }
+    if (runtimeKey !== undefined && checkpointId !== undefined && checkpointSha !== undefined) {
+      break;
+    }
+  }
+  const out: { runtimeKey?: string; checkpointId?: string; checkpointSha?: string } = {};
+  if (runtimeKey !== undefined) {
+    out.runtimeKey = runtimeKey;
+  }
+  if (checkpointId !== undefined) {
+    out.checkpointId = checkpointId;
+  }
+  if (checkpointSha !== undefined) {
+    out.checkpointSha = checkpointSha;
+  }
+  return out;
+}
 
 /**
  * 判断状态机是否已落定终态阶段（`done`/`failed`/`cancelled`/`parked_hitl`）。

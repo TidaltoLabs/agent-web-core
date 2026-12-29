@@ -138,7 +138,16 @@ export interface TurnErrorView {
   readonly retryable: boolean;
 }
 
-export interface TurnViewState {
+/**
+ * v1.3 可选 Checkpoint 溯源字段（缺省时省略键，保持与 v1.2.0 序列化字节级一致）。
+ */
+export interface CheckpointProvenanceFields {
+  readonly runtimeKey?: string | null;
+  readonly checkpointId?: string | null;
+  readonly checkpointSha?: string | null;
+}
+
+export interface TurnViewState extends CheckpointProvenanceFields {
   readonly runId: string | null;
   readonly conversationUid: string | null;
   readonly mode: string | null;

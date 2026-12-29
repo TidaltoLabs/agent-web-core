@@ -1,4 +1,17 @@
 export {
+  buildConvergenceSeriesLines,
+  normalizeCheckpointConvergencePoint,
+  normalizeCheckpointSeriesState,
+  toNullableFiniteScore,
+  type CheckpointConvergencePoint,
+  type CheckpointSeriesState,
+  type ConvergenceMetricSummary,
+  type ConvergenceSeriesLines,
+  type EvolveRunRecord,
+  type EvolveRunStage,
+  type NormalizeCheckpointSeriesOptions
+} from "./checkpoint-series.js";
+export {
   ConversationSessionController,
   normalizeConversationTurns,
   type ConversationSessionListener,
