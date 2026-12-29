@@ -2,6 +2,20 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.3.0] - 2026-12-29
+
+### 正式版切正说明（GA）
+- 汇总 `v1.3.0-rc.1 ~ rc.2` 及 GA 收口修复，正式锁步切正发布 **`1.3.0`**（npm `latest=1.3.0`），依赖 `@tidaltolabs/agent-protocol` 对齐至 `^1.3.0`。
+- **`@tidaltolabs/agent-client`**：
+  - 新增独立轻量 `CheckpointAdminClient`（覆盖全部管理端点、`assertValidCheckpointId` 与 401 single-flight）及 `parseContentDispositionFilename`；
+  - 新增泛型分页接口 `CheckpointPageResult<T>` 与 `EvolveRunListResult`（保留 `CheckpointListResult` 继承兼容），在 `CheckpointAdminClient` 与 `AgentClient` 提供 `listCheckpointsPage` / `listEvolveRunsPage`（大小写无关解析 `X-Total-Count` / `X-Has-More`），支持 `unwrapResponse` 企业信封单次解包（含 `AgentClient` 委托透传）；
+  - 新增 `downloadCheckpointArchiveWithMeta`（解析 `filename*` 与 `X-Checkpoint-Sha256`）；
+  - `CheckpointStatus` 扩为 7 态（新增 `approved`）；`CanaryRoutingRule` 增补 `superadminOnly` 与 `allowAttributes`；
+  - 对齐嵌套详情与检视契约（`CheckpointDetailResponse` / `CheckpointInspectionResponse` / `CheckpointInspectionSurfaceFile` / `CheckpointInspectionSurfaceDiff`）及 `TriggerEvolveRunRequest` / `CancelEvolveRunResponse`，并在 `EvolveRunRecord` 显式补充 `overfitSuspected` 与 `evalSummary`。
+- **`@tidaltolabs/agent-state`**：
+  - 增强 `normalizeCheckpointSeriesState`（支持 `tenantScope` 过滤、`triggerSource` 透传、严格保留未评项 `null` 不转 `0`），在 `CheckpointConvergencePoint` 与 `normalizeCheckpointConvergencePoint` 补充 `overfitSuspected` / `overfit_suspected` 布尔透传，并提供 `detectOverfitSuspected` 纯函数过拟合嫌疑检测；
+  - 新增 `pickCheckpointProvenance` Pin-on-Ingress（拒空串/防撕裂元组），并完成 `conversation-session.ts` 模块化拆分（闭环 **O2**，零破坏性导出变更）。
+
 ## [1.3.0-rc.2] - 2026-12-29
 
 ### 新增与对齐
