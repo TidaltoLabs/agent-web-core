@@ -19,6 +19,10 @@ import type {
   TurnViewState
 } from "./turn-types.js";
 
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
 function readProvenanceString(
   src: Readonly<Record<string, unknown>> | null | undefined,
   camelKey: "runtimeKey" | "checkpointId" | "checkpointSha",
@@ -29,12 +33,12 @@ function readProvenanceString(
     return undefined;
   }
   const camelVal = Object.hasOwn(src, camelKey) ? src[camelKey] : undefined;
-  if (typeof camelVal === "string") {
+  if (isNonBlankString(camelVal)) {
     return camelVal;
   }
   if (acceptSnakeCase) {
     const snakeVal = Object.hasOwn(src, snakeKey) ? src[snakeKey] : undefined;
-    if (typeof snakeVal === "string") {
+    if (isNonBlankString(snakeVal)) {
       return snakeVal;
     }
   }
@@ -42,42 +46,35 @@ function readProvenanceString(
 }
 
 /**
- * 按优先级合并可选 Checkpoint 溯源三字段（遵守 Pin-on-Ingress：靠前来源已锁定的字符串绝不被后续来源覆写）。
- * 未命中任何合法字符串时返回空对象，绝不写入 `null`/`undefined` 键，确保与 v1.2.0 字节级零 diff。
+ * 按优先级从同一来源对象整体锁定可选 Checkpoint 溯源三字段（Pin-on-Ingress）：
+ * - 仅接受非空白字符串（忽略 `""` 与纯空白，避免阻断后续合法来源）；
+ * - 命中首个包含任一合法溯源字段的来源对象后即整体返回，防止跨帧/跨来源逐字段拼接出撕裂元组；
+ * - 未命中任何合法字符串时返回空对象，绝不写入 `null`/`undefined` 键，确保与 v1.2.0 字节级零 diff。
  */
 export function pickCheckpointProvenance(
   sources: ReadonlyArray<Readonly<Record<string, unknown>> | CheckpointProvenanceFields | null | undefined>,
   acceptSnakeCase = false
 ): CheckpointProvenanceFields {
-  let runtimeKey: string | undefined;
-  let checkpointId: string | undefined;
-  let checkpointSha: string | undefined;
   for (const src of sources) {
     const rec = src as Readonly<Record<string, unknown>> | null | undefined;
-    if (runtimeKey === undefined) {
-      runtimeKey = readProvenanceString(rec, "runtimeKey", "runtime_key", acceptSnakeCase);
-    }
-    if (checkpointId === undefined) {
-      checkpointId = readProvenanceString(rec, "checkpointId", "checkpoint_id", acceptSnakeCase);
-    }
-    if (checkpointSha === undefined) {
-      checkpointSha = readProvenanceString(rec, "checkpointSha", "checkpoint_sha", acceptSnakeCase);
-    }
-    if (runtimeKey !== undefined && checkpointId !== undefined && checkpointSha !== undefined) {
-      break;
+    const runtimeKey = readProvenanceString(rec, "runtimeKey", "runtime_key", acceptSnakeCase);
+    const checkpointId = readProvenanceString(rec, "checkpointId", "checkpoint_id", acceptSnakeCase);
+    const checkpointSha = readProvenanceString(rec, "checkpointSha", "checkpoint_sha", acceptSnakeCase);
+    if (runtimeKey !== undefined || checkpointId !== undefined || checkpointSha !== undefined) {
+      const out: { runtimeKey?: string; checkpointId?: string; checkpointSha?: string } = {};
+      if (runtimeKey !== undefined) {
+        out.runtimeKey = runtimeKey;
+      }
+      if (checkpointId !== undefined) {
+        out.checkpointId = checkpointId;
+      }
+      if (checkpointSha !== undefined) {
+        out.checkpointSha = checkpointSha;
+      }
+      return out;
     }
   }
-  const out: { runtimeKey?: string; checkpointId?: string; checkpointSha?: string } = {};
-  if (runtimeKey !== undefined) {
-    out.runtimeKey = runtimeKey;
-  }
-  if (checkpointId !== undefined) {
-    out.checkpointId = checkpointId;
-  }
-  if (checkpointSha !== undefined) {
-    out.checkpointSha = checkpointSha;
-  }
-  return out;
+  return {};
 }
 
 /**

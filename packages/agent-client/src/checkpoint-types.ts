@@ -95,13 +95,14 @@ export interface CheckpointReviewResponse {
 }
 
 /**
- * 灰度路由规则项。
+ * 灰度路由规则项（与后端 `agent-runtime` `CanaryRoutingRule` Pydantic 模型 1:1 对齐）。
  */
 export interface CanaryRoutingRule {
   readonly checkpointId: string;
   readonly percentage?: number;
   readonly allowUsers?: readonly string[];
   readonly allowRoles?: readonly string[];
+  readonly superadminOnly?: boolean;
   readonly [key: string]: unknown;
 }
 

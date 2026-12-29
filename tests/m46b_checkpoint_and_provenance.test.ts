@@ -112,7 +112,7 @@ describe("M46b · AgentClient Checkpoint 与演进可观测 API", () => {
     const updated = await client.updateRouting({
       runtimeKey: "bigdata-data",
       activeCheckpointId: "ckpt_001",
-      canaryRules: [{ checkpointId: "ckpt_002", percentage: 10 }]
+      canaryRules: [{ checkpointId: "ckpt_002", percentage: 10, superadminOnly: true }]
     });
     expect(updated.activeCheckpointId).toBe("ckpt_001");
 
@@ -142,7 +142,7 @@ describe("M46b · AgentClient Checkpoint 与演进可观测 API", () => {
     expect(JSON.parse(calls[2]?.body ?? "{}")).toEqual({
       runtimeKey: "bigdata-data",
       activeCheckpointId: "ckpt_001",
-      canaryRules: [{ checkpointId: "ckpt_002", percentage: 10 }]
+      canaryRules: [{ checkpointId: "ckpt_002", percentage: 10, superadminOnly: true }]
     });
     expect(calls[3]?.method).toBe("POST");
     expect(JSON.parse(calls[3]?.body ?? "{}")).toEqual({
@@ -204,18 +204,57 @@ describe("M46b · AgentClient Checkpoint 与演进可观测 API", () => {
     expect(blob.size).toBe(3);
   });
 
-  it("拒绝非法 checkpointId（空串与路径穿越）", async () => {
+  it("拒绝非法 checkpointId（对齐后端正则、Git ref 危险形式并覆盖 updateRouting）", async () => {
+    const fetchMock = vi.fn(async () => Response.json({}));
     const client = new AgentClient({
       baseUrl: "https://admin.example.com",
-      fetchImpl: vi.fn(async () => Response.json({}))
+      fetchImpl: fetchMock
     });
 
-    for (const badId of ["", "   ", "../evil", "a/b", "a\\b"]) {
+    const badIds = [
+      "",
+      "   ",
+      " ckpt_1",
+      "ckpt_1 ",
+      "ckpt 1",
+      "../evil",
+      "ckpt..v1",
+      "a/b",
+      "a\\b",
+      "ckpt\0bad",
+      "ckpt?x=1",
+      "ckpt#frag",
+      "-leading-dash",
+      ".leading-dot",
+      "_leading-underscore",
+      "ckpt.lock",
+      "ckpt.",
+      "a".repeat(129)
+    ];
+
+    for (const badId of badIds) {
       await expect(client.downloadCheckpointArchive(badId)).rejects.toBeInstanceOf(AgentClientError);
       await expect(
         client.reviewCheckpoint(badId, { decision: "approve" })
       ).rejects.toMatchObject({ code: "INVALID_CHECKPOINT_ID" });
+      await expect(
+        client.updateRouting({ activeCheckpointId: badId })
+      ).rejects.toMatchObject({ code: "INVALID_CHECKPOINT_ID" });
+      await expect(
+        client.updateRouting({
+          activeCheckpointId: "ckpt_valid",
+          canaryRules: [{ checkpointId: badId, percentage: 10 }]
+        })
+      ).rejects.toMatchObject({ code: "INVALID_CHECKPOINT_ID" });
     }
+
+    // 边界合法值：1 字符与恰好 128 字符
+    const valid128 = `a${"b".repeat(127)}`;
+    await client.updateRouting({
+      activeCheckpointId: "a",
+      canaryRules: [{ checkpointId: valid128, superadminOnly: true }]
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -422,7 +461,7 @@ describe("M46b · TurnViewState 可选 Checkpoint 溯源三字段透传与零 di
     expect(st.checkpointId).toBe("ckpt_v1");
     expect(st.checkpointSha).toBe("1".repeat(64));
 
-    // 首帧未携带，done 顶层补 runtimeKey/checkpointId，telemetry 补 checkpointSha；非法类型被忽略
+    // 首帧携带空串/纯空白时不得阻断后续合法来源；done 顶层有字段时整体锁定，不拼接 telemetry 异源字段
     let stFill = createInitialTurnState();
     stFill = reduceTurnFrame(
       stFill,
@@ -430,9 +469,16 @@ describe("M46b · TurnViewState 可选 Checkpoint 溯源三字段透传与零 di
         seq: 1,
         runId: "r_fill",
         conversationUid: "c_fill",
-        mode: "default"
+        mode: "default",
+        runtimeKey: "",
+        checkpointId: "   ",
+        checkpointSha: "\t\n"
       })
     );
+    expect(Object.hasOwn(stFill, "runtimeKey")).toBe(false);
+    expect(Object.hasOwn(stFill, "checkpointId")).toBe(false);
+    expect(Object.hasOwn(stFill, "checkpointSha")).toBe(false);
+
     stFill = reduceTurnFrame(
       stFill,
       makeFrame("done", {
@@ -445,7 +491,61 @@ describe("M46b · TurnViewState 可选 Checkpoint 溯源三字段透传与零 di
     );
     expect(stFill.runtimeKey).toBe("rt_fill");
     expect(stFill.checkpointId).toBe("ckpt_fill");
-    expect(stFill.checkpointSha).toBe("3".repeat(64));
+    expect(Object.hasOwn(stFill, "checkpointSha")).toBe(false);
+
+    // 防撕裂元组：首帧仅锁定 checkpointId 时，done 帧不得拼入其 checkpointSha
+    let stPartial = createInitialTurnState();
+    stPartial = reduceTurnFrame(
+      stPartial,
+      makeFrame("run_started", {
+        seq: 1,
+        runId: "r_partial",
+        conversationUid: "c_partial",
+        mode: "default",
+        checkpointId: "ckpt_frame1"
+      })
+    );
+    stPartial = reduceTurnFrame(
+      stPartial,
+      makeFrame("done", {
+        seq: 2,
+        finishReason: "stop",
+        runtimeKey: "rt_frame2",
+        checkpointId: "ckpt_frame2",
+        checkpointSha: "5".repeat(64)
+      })
+    );
+    expect(stPartial.checkpointId).toBe("ckpt_frame1");
+    expect(Object.hasOwn(stPartial, "runtimeKey")).toBe(false);
+    expect(Object.hasOwn(stPartial, "checkpointSha")).toBe(false);
+
+    // 首帧与 done 顶层均无合法溯源时，从 done.telemetry 整体锁定三元组
+    let stTelem = createInitialTurnState();
+    stTelem = reduceTurnFrame(
+      stTelem,
+      makeFrame("run_started", {
+        seq: 1,
+        runId: "r_telem",
+        conversationUid: "c_telem",
+        mode: "default"
+      })
+    );
+    stTelem = reduceTurnFrame(
+      stTelem,
+      makeFrame("done", {
+        seq: 2,
+        finishReason: "stop",
+        runtimeKey: "   ",
+        telemetry: {
+          runtimeKey: "rt_telem",
+          checkpointId: "ckpt_telem",
+          checkpointSha: "6".repeat(64)
+        }
+      })
+    );
+    expect(stTelem.runtimeKey).toBe("rt_telem");
+    expect(stTelem.checkpointId).toBe("ckpt_telem");
+    expect(stTelem.checkpointSha).toBe("6".repeat(64));
 
     // 切换至新 runId 时应重置并重新采信新 Run 的溯源字段
     const nextRun = reduceTurnFrame(
@@ -462,14 +562,14 @@ describe("M46b · TurnViewState 可选 Checkpoint 溯源三字段透传与零 di
     expect(Object.hasOwn(nextRun, "checkpointId")).toBe(false);
   });
 
-  it("normalizePersistedTurnSnapshot 与 hydratePersistedTurn 支持 camelCase/snake_case 溯源往返", () => {
+  it("normalizePersistedTurnSnapshot 与 hydratePersistedTurn 支持 camelCase/snake_case 溯源往返并防撕裂", () => {
     const normalized = normalizePersistedTurnSnapshot({
       run_id: "r_hist",
       conversation_uid: "c_hist",
       mode: "assistant",
       runtime_key: "bigdata-data",
       checkpoint_id: "ckpt_hist",
-      telemetry: { checkpoint_sha: "4".repeat(64) },
+      checkpoint_sha: "4".repeat(64),
       content: "已完成分析"
     }) as unknown as Record<string, unknown>;
 
@@ -486,6 +586,35 @@ describe("M46b · TurnViewState 可选 Checkpoint 溯源三字段透传与零 di
     expect(dehydrated.runtimeKey).toBe("bigdata-data");
     expect(dehydrated.checkpointId).toBe("ckpt_hist");
     expect(dehydrated.checkpointSha).toBe("4".repeat(64));
+
+    // 顶层为空白串时回退至 telemetry 整体三元组；顶层已有部分字段时不与 telemetry 撕裂拼接
+    const fromTelem = normalizePersistedTurnSnapshot({
+      run_id: "r_hist_telem",
+      conversation_uid: "c_hist",
+      mode: "assistant",
+      runtime_key: "",
+      checkpoint_id: "  ",
+      telemetry: {
+        runtime_key: "rt_from_telem",
+        checkpoint_id: "ckpt_from_telem",
+        checkpoint_sha: "7".repeat(64)
+      }
+    }) as unknown as Record<string, unknown>;
+    expect(fromTelem.runtimeKey).toBe("rt_from_telem");
+    expect(fromTelem.checkpointId).toBe("ckpt_from_telem");
+    expect(fromTelem.checkpointSha).toBe("7".repeat(64));
+
+    const noTear = normalizePersistedTurnSnapshot({
+      run_id: "r_hist_notear",
+      conversation_uid: "c_hist",
+      mode: "assistant",
+      runtime_key: "bigdata-data",
+      checkpoint_id: "ckpt_hist",
+      telemetry: { checkpoint_sha: "8".repeat(64) }
+    }) as unknown as Record<string, unknown>;
+    expect(noTear.runtimeKey).toBe("bigdata-data");
+    expect(noTear.checkpointId).toBe("ckpt_hist");
+    expect(Object.hasOwn(noTear, "checkpointSha")).toBe(false);
   });
 });
 

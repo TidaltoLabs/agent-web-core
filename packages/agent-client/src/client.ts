@@ -461,6 +461,12 @@ export class AgentClient {
     req: UpdateRoutingRequest,
     options?: RequestControlOptions
   ): Promise<RuntimeRoutingPolicy> {
+    assertValidCheckpointId(req.activeCheckpointId);
+    if (Array.isArray(req.canaryRules)) {
+      for (const rule of req.canaryRules) {
+        assertValidCheckpointId(rule.checkpointId);
+      }
+    }
     return this.requestJson<RuntimeRoutingPolicy>(this.endpoints.routing, {
       method: "PUT",
       body: JSON.stringify(req),
@@ -513,17 +519,24 @@ export class AgentClient {
   }
 }
 
+const SAFE_CHECKPOINT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
 /**
- * 校验并规范化 Checkpoint ID，拒绝空串与路径穿越特征。
+ * 校验 Checkpoint ID，对齐后端安全标识符正则并拒绝路径穿越与 Git ref 危险形式（`..`、`.lock` 结尾、`.` 结尾）。
  */
 function assertValidCheckpointId(checkpointId: string): string {
-  const trimmed = checkpointId.trim();
-  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..")) {
+  if (
+    typeof checkpointId !== "string" ||
+    !SAFE_CHECKPOINT_ID_RE.test(checkpointId) ||
+    checkpointId.includes("..") ||
+    checkpointId.endsWith(".lock") ||
+    checkpointId.endsWith(".")
+  ) {
     throw new AgentClientError(
       "INVALID_CHECKPOINT_ID",
       `非法的 checkpointId: ${JSON.stringify(checkpointId)}`,
       { retryable: false }
     );
   }
-  return trimmed;
+  return checkpointId;
 }
