@@ -2,6 +2,13 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.3.2] - 2026-12-30
+
+### 新增
+- `@tidaltolabs/agent-client` 新增并根导出 `EvolveReplayStats`（兼容 `camelCase` 与 `snake_case` 可选字段）。
+- `EvolveOutcomeSummary` 与 `CheckpointEvalSummary` 补齐可选 `replayStats`/`replay_stats`，`CheckpointEvalSummary` 补齐可选 `candidate` 对齐 `eval_report.json`。
+- 同步锁步升级 `@tidaltolabs/agent-protocol` 依赖边界至 `^1.3.2`。
+
 ## [1.3.1] - 2026-12-30
 
 ### 新增与修复
