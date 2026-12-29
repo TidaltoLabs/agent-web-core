@@ -23,6 +23,7 @@ export interface CheckpointConvergencePoint {
   readonly avgSteps: number | null;
   readonly promptChars: number | null;
   readonly tokensUsed: number;
+  readonly reasoningTokens?: number | null;
   readonly costUsd: number;
   readonly overfitSuspected?: boolean | null;
 }
@@ -218,6 +219,9 @@ export function normalizeCheckpointConvergencePoint(
   const rawPromptChars = toNullableFiniteScore(
     readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
   );
+  const rawReasoningTokens = toNullableFiniteScore(
+    readDual(src, "reasoningTokens", "reasoning_tokens", acceptSnakeCase)
+  );
 
   return {
     index,
@@ -244,6 +248,10 @@ export function normalizeCheckpointConvergencePoint(
     tokensUsed: Math.round(
       toNonNegativeCounter(readDual(src, "tokensUsed", "tokens_used", acceptSnakeCase))
     ),
+    reasoningTokens:
+      rawReasoningTokens !== null && rawReasoningTokens >= 0
+        ? Math.round(rawReasoningTokens)
+        : null,
     costUsd: toNonNegativeCounter(readDual(src, "costUsd", "cost_usd", acceptSnakeCase)),
     overfitSuspected: toNullableBoolean(
       readDual(src, "overfitSuspected", "overfit_suspected", acceptSnakeCase)

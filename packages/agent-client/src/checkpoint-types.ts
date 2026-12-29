@@ -16,7 +16,74 @@ export type CheckpointStatus =
 export type CheckpointOrigin = "manual" | "harness2_evolve";
 
 /**
+ * 单个评测样本的脱敏判定摘要说明（兼容 `camelCase` 与 `snake_case` 线格式）。
+ */
+export interface EvalSampleNote {
+  readonly caseId?: string;
+  readonly case_id?: string;
+  readonly passed?: boolean;
+  readonly stage?: string;
+  readonly reason?: string;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 单个评测集合（`diag` / `regression` / `holdout`）的可观测摘要视图。
+ */
+export interface EvalSetSummaryView {
+  readonly name?: string;
+  readonly passRate?: number | null;
+  readonly pass_rate?: number | null;
+  readonly sampleSize?: number;
+  readonly sample_size?: number;
+  readonly passedCount?: number | null;
+  readonly passed_count?: number | null;
+  readonly failureBreakdown?: Readonly<Record<string, number>> | null;
+  readonly failure_breakdown?: Readonly<Record<string, number>> | null;
+  readonly sampleNotes?: readonly EvalSampleNote[];
+  readonly sample_notes?: readonly EvalSampleNote[];
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 单条演进提案在静态校验、影子 Probe 与三集门禁后的结果摘要。
+ */
+export interface EvolveOutcomeSummary {
+  readonly proposalId?: string;
+  readonly proposal_id?: string;
+  readonly dimension?: "INV" | "DOM" | string;
+  readonly status?: string;
+  readonly retriedValidation?: boolean;
+  readonly retried_validation?: boolean;
+  readonly validationErrors?: readonly string[];
+  readonly validation_errors?: readonly string[];
+  readonly shadowInterceptions?: number;
+  readonly shadow_interceptions?: number;
+  readonly gateVerdict?: Readonly<Record<string, unknown>> | null;
+  readonly gate_verdict?: Readonly<Record<string, unknown>> | null;
+  readonly eval?: Readonly<Record<string, unknown>> | null;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 演进任务 Token 细项累加视图（兼容 `camelCase` 与 `snake_case` 线格式）。
+ */
+export interface EvolveTokenBreakdown {
+  readonly promptTokens?: number;
+  readonly prompt_tokens?: number;
+  readonly completionTokens?: number;
+  readonly completion_tokens?: number;
+  readonly cachedTokens?: number;
+  readonly cached_tokens?: number;
+  readonly reasoningTokens?: number;
+  readonly reasoning_tokens?: number;
+  readonly [key: string]: unknown;
+}
+
+/**
  * 三集评测得分摘要（未评分项严格保持 `null`，禁止伪造为 `0`）。
+ * 向后兼容 `v1.3.0`，并在 `v1.3.1` 可选承载 `baseline` / `best_candidate` 对比、
+ * `outcomes` 提案结果与 `token_breakdown` 用量细项。
  */
 export interface CheckpointEvalSummary {
   readonly diagScore?: number | null;
@@ -26,6 +93,30 @@ export interface CheckpointEvalSummary {
   readonly avgSteps?: number | null;
   readonly promptChars?: number | null;
   readonly gatePassed?: boolean | null;
+  readonly diag?: EvalSetSummaryView | null;
+  readonly regression?: EvalSetSummaryView | null;
+  readonly holdout?: EvalSetSummaryView | null;
+  readonly baseline?: {
+    readonly diag?: EvalSetSummaryView | null;
+    readonly regression?: EvalSetSummaryView | null;
+    readonly holdout?: EvalSetSummaryView | null;
+    readonly [key: string]: unknown;
+  } | null;
+  readonly bestCandidate?: {
+    readonly diag?: EvalSetSummaryView | null;
+    readonly regression?: EvalSetSummaryView | null;
+    readonly holdout?: EvalSetSummaryView | null;
+    readonly [key: string]: unknown;
+  } | null;
+  readonly best_candidate?: {
+    readonly diag?: EvalSetSummaryView | null;
+    readonly regression?: EvalSetSummaryView | null;
+    readonly holdout?: EvalSetSummaryView | null;
+    readonly [key: string]: unknown;
+  } | null;
+  readonly outcomes?: readonly EvolveOutcomeSummary[] | null;
+  readonly tokenBreakdown?: EvolveTokenBreakdown | null;
+  readonly token_breakdown?: EvolveTokenBreakdown | null;
   readonly [key: string]: unknown;
 }
 
@@ -283,6 +374,10 @@ export interface EvolveRunRecord {
   readonly avgSteps?: number | null;
   readonly promptChars?: number | null;
   readonly tokensUsed?: number;
+  readonly promptTokens?: number | null;
+  readonly completionTokens?: number | null;
+  readonly cachedTokens?: number | null;
+  readonly reasoningTokens?: number | null;
   readonly costUsd?: number;
   readonly overfitSuspected?: boolean | null;
   readonly evalSummary?: CheckpointEvalSummary | null;
