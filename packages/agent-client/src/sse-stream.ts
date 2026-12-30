@@ -104,20 +104,45 @@ export class SseStreamRunner {
       });
     }
     // 优先消费原生 ReadableStream body，确保 abort() 立即取消底层读流不挂起
-    const sseSource = resp.body ?? (typeof resp.stream === "function" ? resp.stream() : null);
+    const usesReadableBody = resp.body !== null && resp.body !== undefined;
+    const sseSource = usesReadableBody
+      ? resp.body!
+      : typeof resp.stream === "function"
+        ? resp.stream()
+        : null;
     if (!sseSource) {
       throw new AgentClientError("STREAM_EMPTY_BODY", "流响应体为空", { retryable: true });
     }
 
+    let respCancelled = false;
+    const cancelRespSafely = (): Promise<void> => {
+      if (respCancelled) {
+        return Promise.resolve();
+      }
+      respCancelled = true;
+      try {
+        return Promise.resolve()
+          .then(() => resp.cancel?.())
+          .then(
+            () => undefined,
+            () => undefined
+          );
+      } catch {
+        return Promise.resolve();
+      }
+    };
+
     const onAbortResp = () => {
-      void Promise.resolve(resp.cancel?.()).catch(() => undefined);
+      void cancelRespSafely();
     };
     if (options.signal) {
       if (options.signal.aborted) {
-        onAbortResp();
+        void cancelRespSafely();
         return state.cursor;
       }
-      options.signal.addEventListener("abort", onAbortResp, { once: true });
+      if (!usesReadableBody) {
+        options.signal.addEventListener("abort", onAbortResp, { once: true });
+      }
     }
 
     let sawTerminal = false;
@@ -200,13 +225,19 @@ export class SseStreamRunner {
         }
       }
     } finally {
-      options.signal?.removeEventListener("abort", onAbortResp);
+      if (!usesReadableBody) {
+        options.signal?.removeEventListener("abort", onAbortResp);
+      }
       if (options.signal?.aborted) {
-        void Promise.resolve(resp.cancel?.()).catch(() => undefined);
+        if (!usesReadableBody) {
+          void cancelRespSafely();
+        }
         void iter.return?.().catch(() => undefined);
       } else {
         await iter.return?.().catch(() => undefined);
-        await Promise.resolve(resp.cancel?.()).catch(() => undefined);
+        if (!usesReadableBody) {
+          await cancelRespSafely();
+        }
       }
       if (!sawTerminal) {
         try {

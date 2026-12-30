@@ -165,7 +165,9 @@ export interface AgentClientOptions {
   isUnauthorized?: (response: AgentTransportResponse) => boolean | Promise<boolean>;
   /** 可外置的错误体解析钩子（默认兼容 `{ code, message }` / `detail` 信封）。 */
   parseError?: EnvelopeErrorParser;
-  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  getHeaders?: () =>
+    | Record<string, string | undefined>
+    | Promise<Record<string, string | undefined>>;
   onUnauthorized?: () => Promise<void> | void;
   /** 全局 fetch credentials 策略（如 "include" / "same-origin"），并在断线续流请求中自动透传 */
   credentials?: RequestCredentials;
@@ -240,7 +242,7 @@ function isHeadersLike(
  * - 同一二维数组内的同名多值头按 `", "` 逗号拼接对齐原生 `Headers`，不同 source 之间仍为后者覆盖前者。
  */
 export function mergeHeadersCaseInsensitive(
-  ...sources: Array<HeadersInit | undefined>
+  ...sources: Array<HeadersInit | Record<string, string | undefined> | undefined>
 ): Record<string, string> {
   const out: Record<string, string> = {};
   const lowerToKey = new Map<string, string>();

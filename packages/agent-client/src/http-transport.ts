@@ -32,7 +32,9 @@ export interface AgentHttpTransportOptions {
   isUnauthorized?: (response: AgentTransportResponse) => boolean | Promise<boolean>;
   /** 可外置的错误体解析钩子（默认 `parseEnvelopeError`）。 */
   parseError?: EnvelopeErrorParser;
-  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  getHeaders?: () =>
+    | Record<string, string | undefined>
+    | Promise<Record<string, string | undefined>>;
   onUnauthorized?: () => Promise<void> | void;
   credentials?: RequestCredentials;
   readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
@@ -46,7 +48,9 @@ export interface AgentHttpTransportOptions {
 export class AgentHttpTransport {
   private readonly baseUrl: string;
   private readonly port: AgentTransportPort;
-  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  private readonly getHeaders?: () =>
+    | Record<string, string | undefined>
+    | Promise<Record<string, string | undefined>>;
   private readonly onUnauthorized?: () => Promise<void> | void;
   private readonly refresher: SingleFlightRefresher | null;
   private readonly isUnauthorized: (response: AgentTransportResponse) => boolean | Promise<boolean>;

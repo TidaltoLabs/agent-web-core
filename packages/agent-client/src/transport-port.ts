@@ -97,7 +97,9 @@ export interface UnauthorizedMiddlewareOptions {
   /** 可外置的错误体解析钩子（供上层错误封装或自定义信封复用）。 */
   readonly parseError?: EnvelopeErrorParser;
   /** 可选动态请求头提供函数；在 401 刷新成功后重放请求前重新调用并大小写不敏感合并。 */
-  readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  readonly getHeaders?: () =>
+    | Record<string, string | undefined>
+    | Promise<Record<string, string | undefined>>;
   /** 可选重放请求自定义构造钩子（在 `getHeaders` 合并后执行）。 */
   readonly resolveRetryRequest?: (
     req: AgentTransportRequest
@@ -460,22 +462,49 @@ export class SingleFlightRefresher {
 }
 
 /**
+ * 安全取消可读字节流：校验 `cancel` 方法存在性并隔离同步抛错与异步拒绝。
+ */
+function safeCancelReadableBody(
+  body: ReadableStream<Uint8Array> | null | undefined
+): Promise<void> {
+  if (typeof body?.cancel !== "function") {
+    return Promise.resolve();
+  }
+  try {
+    return Promise.resolve(body.cancel()).then(
+      () => undefined,
+      () => undefined
+    );
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+/**
  * 包装原生 `Response` 为标准 `AgentTransportResponse`（与 `createCustomTransport` 统一将 HTTP `304` 视为 `ok: true`）。
  */
 export function wrapFetchResponse(resp: Response): AgentTransportResponse {
   const headers = normalizeTransportHeaders(resp.headers);
+  const body = resp.body;
+  let cancelled = false;
   return {
     status: resp.status,
     ok: resp.ok || resp.status === 304,
     headers,
-    body: resp.body,
+    body,
     rawResponse: resp,
     text: () => resp.text(),
     json: <T = unknown>() => resp.json() as Promise<T>,
     arrayBuffer: () => resp.arrayBuffer(),
     blob: () => resp.blob(),
-    ...(resp.body ? { stream: () => readableStreamToAsyncIterable(resp.body!) } : {}),
-    cancel: () => resp.body?.cancel().catch(() => undefined)
+    ...(body ? { stream: () => readableStreamToAsyncIterable(body) } : {}),
+    cancel: () => {
+      if (cancelled) {
+        return Promise.resolve();
+      }
+      cancelled = true;
+      return safeCancelReadableBody(body);
+    }
   };
 }
 
@@ -660,6 +689,7 @@ export function createCustomTransport(adapter: CustomTransportAdapter): AgentTra
         return new Blob([ab], { type: contentType });
       };
 
+      let cancelled = false;
       return {
         status: raw.status,
         ok,
@@ -675,10 +705,18 @@ export function createCustomTransport(adapter: CustomTransportAdapter): AgentTra
             ? { stream: () => readableStreamToAsyncIterable(readableBody) }
             : {}),
         cancel: async () => {
+          if (cancelled) {
+            return;
+          }
+          cancelled = true;
           if (typeof raw.cancel === "function") {
-            await raw.cancel();
+            try {
+              await raw.cancel();
+            } catch {
+              // 隔离自定义 cancel 的同步与异步异常
+            }
           } else if (readableBody) {
-            await readableBody.cancel().catch(() => undefined);
+            await safeCancelReadableBody(readableBody);
           }
         }
       };
