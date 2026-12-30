@@ -2,6 +2,32 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.5.0] - 2026-12-30
+
+### 新增与加固
+- 同步锁步升级根工作区、`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 至 `1.5.0`，并对齐 `@tidaltolabs/agent-protocol` 依赖边界至 `^1.5.0`。
+- **`@tidaltolabs/agent-client`（B-P0 平台无关传输端口与异步断点存储）**：
+  - 新增 `transport-port.ts` 并根导出 `AgentTransportPort`、`AgentTransportRequest`/`AgentTransportResponse`、`CustomTransportAdapter`、`UnauthorizedMiddlewareOptions`、`FetchAgentTransport`、`createCustomTransport`（兼容 Axios `arraybuffer`/JSON/`Blob` 与大小写不敏感头归一化）、`withUnauthorizedSingleFlight`（并发 401 单飞刷新重放 + `refreshEpoch` 防陈旧二次刷新 + 可外置 `isUnauthorized`/`parseError`）及 `adaptTransportPortToEvolveAdmin`。
+  - 接入 `AgentHttpTransport`、`AgentClient`（新增 `transport`/`isUnauthorized`/`parseError` 选项，注入 `transport` 时不再依赖全局 `fetch`）、`SseStreamRunner` 与 `readSseStream`（兼容 `AsyncIterable<Uint8Array | string>` 与原生 `ReadableStream`）以及 `CheckpointAdminClient`（支持共享 `AgentTransportPort`）。
+  - 放宽 `SeqCheckpointStore` 返回类型为 `T | Promise<T>`，并在 `AgentClient`、`SseStreamRunner` 与 `ConversationSessionController` 中安全 `await` 异步存储调用。
+- **`@tidaltolabs/agent-state`（最小结构端口与合帧透传）**：
+  - 新增并导出 `TurnClientPort`、`ConversationSessionClientPort`、`TaskBoardClientPort` 最小结构化客户端接口（与 `AgentClient` 100% 兼容）。
+  - 新增 `ConversationSessionOptions.frameBatcherOptions` 透传支持。
+- **G1 / G2 / G4 前端契约适配**：
+  - **G1**：在 `CheckpointRecord`、`CheckpointDetailResponse`、`RuntimeRoutingPolicy` 补齐 `epochCompatible`/`staleEpoch`，在 `UpdateRoutingRequest` 补齐 `forceOverride`/`reason`。
+  - **G2**：保留 `parseEvalReportDiagnostics` 现有 2 参签名兼容性，支持 `fallbackSummary` 字段级互补合并、`surfaceFiles` 回落累加 `promptChars`、严守嵌套 `passRate` `null !== 0`，并新增导出 `mergeEvalReportDiagnostics`。
+  - **G4**：在 `EvolveNarrativeFacts` 新增 `durationMs`（仅有效 ISO 时间戳且 `finishedMs >= startedMs` 时返回 `Math.round(diff)`，否则 `null`）。
+- **修复（`R14-WEB` 红队审计全量闭环）**：
+  - **静默 SSE abort**：`consumeSseResponse` 优先消费 `resp.body ?? resp.stream?.()`；`readSseStream` 对纯 `AsyncIterable` 路径以 `Promise.race` 响应 abort 并配合 `resp.cancel()`；`readableStreamToAsyncIterable` 在 `finally` 补齐 `reader.releaseLock()`。
+  - **严格 ISO `durationMs`**：`computeDurationMs` 改用严格 ISO 8601 正则（强制完整日期时间与显式 `Z`/`[+-]HH:MM` 时区），回读校验 UTC 日历分量以拒绝 V8 进位、垃圾串及非法偏移。
+  - **异步 `resume` 竞态**：`executeResumeIfActive` 将异步 `getConversationRun` 纳入 `try/catch` 与 `epoch` 门控，并在 `getConversationRun` 与 `clearConversationRun` 后复查 `isDisposed()`/`isStale(epoch, ac)`。
+  - **防双层 401 刷新**：`withUnauthorizedSingleFlight` 返回对象挂内部 Symbol 标记，`AgentHttpTransport` 构造期检测到与 `onUnauthorized` 叠用时抛出 `DUPLICATE_UNAUTHORIZED_MIDDLEWARE`。
+  - **异步 `seqStore` 异常隔离**：`startTurn` 与 `consumeSseResponse` 隔离本地 `seqStore` 的 `save`/`clear`/`flush` 异常防终态后误重连或丢弃已创建 Turn；`streamRunInternal` 读取断点异常包裹为不可重试 `SEQ_STORE_ERROR`。
+  - **`TriggerEvolveRunResponse`**：新增并导出 `TriggerEvolveRunDispatchRef` / `TriggerEvolveRunResponse` 覆盖 `job_dispatcher` 响应形态；`triggerEvolveRun` 支持泛型且默认保持 `EvolveRunRecord` 兼容。
+  - **`304` 语义统一**：`wrapFetchResponse` 与 `createCustomTransport` 均置 `ok: true`，`AgentHttpTransport.requestJson` 对 `204`/`205`/`304` 均返回 `undefined`。
+  - **`surfaceFiles` 去重与字段级互补合并**：`computeSurfaceFilesPromptChars` 按非空 `path` 去重；`mergeEvalViews` 对 `diag`/`regression`/`holdout`/`replayStats` 改为字段级互补合并。
+  - **无 `TextDecoder` UTF-8 兜底**：`sse-reader` 复用 `transport-port` 的 `decodeUtf8Bytes`/`encodeUtf8Bytes`，提供宿主缺失 `TextDecoder`/`TextEncoder` 时的跨 chunk 纯 JS UTF-8 流式兜底解码。
+
 ## [1.4.1] - 2026-12-30
 
 ### 新增与加固
