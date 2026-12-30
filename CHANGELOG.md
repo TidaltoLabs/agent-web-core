@@ -2,6 +2,23 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.4.0] - 2026-12-30
+
+### 新增与加固
+- 同步锁步升级根工作区、`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 至 `1.4.0`，并对齐 `@tidaltolabs/agent-protocol` 依赖边界至 `^1.4.0`。
+- **`@tidaltolabs/agent-state`**：
+  - 新增 `evolve-diagnostics.ts` 并导出 5 个零 DOM/零 UI 纯函数诊断解析器（`parseEvolveTokenBreakdown`、`parseEvolveReplayStats`、`parseEvalReportDiagnostics`、`parseEvolveRunDiagnostics`、`flattenThreeSetDiagnostics`）及配套强类型，严守 `null` 保真、双命名兼容、零 DDL `reasoning_tokens` 回落与 `bestCandidate -> best_candidate -> candidate` 优先级链。
+  - `checkpoint-series.ts` 下沉并导出 `DEFAULT_OVERFIT_GAP_THRESHOLD`、`detectOverfitWarnings`、`formatShortSha` 及 `OverfitWarningItem`。
+- **`@tidaltolabs/agent-client`**：
+  - 新增导出框架无关响应契约 `EvolveAdminRawResponse` 与 `EvolveAdminHeadersLike`，升级 `EvolveAdminTransport` 兼容原生 WHATWG `Response` 及 `Headers`/`Record`/`{get}` 响应头与多种响应体读取。
+  - 跨环境传输层加固：修复 `resolveFetch` 绑定 `globalThis`、`Headers`/`URLSearchParams` 全局守卫与 `SessionStorageSeqStore` 构造期 `SecurityError` 安全降级。
+- **修复（`R12` 审查全量闭环，5 项 P1 + 4 项 P2）**：
+  - 收紧负分/非负安全整数与严格十进制字符串校验，过拟合阈值比较增加 `1e-9` IEEE 754 容差；
+  - `parseFailureBreakdown` 使用 `null` 原型过滤原型链危险键，trim 撞键改为累加计数；
+  - `mergeHeadersCaseInsensitive` 拦截原型污染键、跳过 `undefined`、跨 realm `Headers` 鸭子类型识别并统一多值逗号拼接；
+  - `CheckpointAdminClient` 增加纯 JS UTF-8 `decodeUtf8Bytes` 兜底，修补 `readHeader`/`readErrorBodyText`/304/空体 200 与 `appendQuery` fragment/数组展开/RFC 3986 编码；
+  - 阻止顶层显式 `null` 穿透回落、`pickCandidateRaw` 跳过空对象、`SessionStorageSeqStore` 增加删除 tombstone 防配额失败后旧值复活。
+
 ## [1.3.2] - 2026-12-30
 
 ### 新增
