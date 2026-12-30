@@ -2,6 +2,23 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.4.1] - 2026-12-30
+
+### 新增与加固
+- 同步锁步升级根工作区、`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 至 `1.4.1`，并对齐 `@tidaltolabs/agent-protocol` 依赖边界至 `^1.4.1`。
+- **`@tidaltolabs/agent-state`（F1 契约收紧）**：
+  - `parseEvolveReplayStats`：新增 `toNullableUnitInterval` 强制校验 `hitRate` 落在 `[0, 1]` 闭区间（越界/`NaN`/`Infinity` 归为 `null`）；要求至少 1 个受识别字段有效（含显式数组 `missedTools`/`missed_tools`），全空或全非法返回 `null`，部分有效时未传字段保持 `null` 不伪造 `0`。
+  - `flattenThreeSetDiagnostics`：新增 `options.includeZeroCounts`（默认 `false`），默认过滤 `count <= 0` 的失败码行。
+  - `formatShortSha`：新增第 3 参数 `fallback = "unknown"`，保持 1/2 参调用向后兼容。
+- **`@tidaltolabs/agent-state`（F6 纯结构化摘要构建器）**：
+  - 新增 `evolve-narrative.ts` 并从包入口导出 `buildEvolveNarrativeFacts` 及配套只读类型，兼容 `EvolveRunDiagnosticsView` 与 `EvalReportDiagnosticsView`，输出零硬编码 UI 文案的 `outcomeCategory`、`deltas`（严守 `null !== 0`）、`outcomeDimensions`、`topFailures`/`totalFailureCount`（聚合 `candidate ?? baseline`）、`replaySafety`（Fail-Closed）与 `tokenUsage`。
+  - 顶层缺失 `replayStats` 时支持从 `outcomes[*].replayStats` 执行 Fail-Closed 保守聚合；`stage` 为空且 `gatePassed=true` 或 `decision=PROMOTE_CANDIDATE` 时归类为 `awaiting_review`。
+- **修复（`R13` 红队审查全量核销，3 项 P1 + 3 项 P2）**：
+  - **P1-1**：`aggregateOutcomeReplayStats` 对缺失 `replayStats`、混合缺失 `hits`/`misses` 与矛盾显式低 `hitRate` 严格执行 Fail-Closed 并兼容原始 `snake_case`。
+  - **P1-2**：`buildEvolveNarrativeFacts` 的 `deltas` 锁定已存在的 `candidate`/`eval` 集合快照，显式 `null` 不再穿透回落。
+  - **P1-3**：`EvalReportDiagnosticsView` / `parseEvalReportDiagnostics` 透传 `decision`，消除分类死路径。
+  - **P2-4/5/6**：`flattenThreeSetDiagnostics` 严格校验 `number` 非负安全整数；`buildDeltaItem` 校验 `[0, 1]` 区间；`highReasoningRatioThreshold` 显式 `null` 不回退；`parseEvolveReplayStats` 全非法数组返回 `null`。
+
 ## [1.4.0] - 2026-12-30
 
 ### 新增与加固
