@@ -65,7 +65,9 @@ export type {
   EvolveTokenBreakdown,
   RoutingQueryParams,
   RuntimeRoutingPolicy,
+  TriggerEvolveRunDispatchRef,
   TriggerEvolveRunRequest,
+  TriggerEvolveRunResponse,
   UpdateRoutingRequest
 } from "./checkpoint-types.js";
 export {
@@ -89,6 +91,7 @@ export {
   adaptTransportPortToEvolveAdmin,
   createCustomTransport,
   isAgentTransportPort,
+  isUnauthorizedSingleFlightTransport,
   withUnauthorizedSingleFlight,
   type AgentTransportHeaders,
   type AgentTransportPort,

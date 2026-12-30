@@ -518,18 +518,66 @@ function buildTokenUsage(
   };
 }
 
+const STRICT_ISO_TIMESTAMP_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|z|([+-])(\d{2}):(\d{2}))$/;
+
+/**
+ * 严格解析带显式时区的 ISO 8601 时间戳为 UTC 毫秒数：
+ * - 强制要求完整日期时间与显式时区（`Z` 或 `[+-]HH:MM`），拒绝缺时区 naive ISO 与垃圾串（如 `"1"`）；
+ * - 回读校验 UTC 日历分量，拒绝 V8 自动进位（如 `2026-02-30T10:00:00Z`）及非法时区偏移。
+ */
+function parseStrictIsoTimestampMs(raw: unknown): number | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  const match = STRICT_ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fracRaw = match[7];
+  const ms = fracRaw ? Math.round(Number(`0.${fracRaw}`) * 1000) : 0;
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second, 0));
+  if (
+    utcCheck.getUTCFullYear() !== year ||
+    utcCheck.getUTCMonth() !== month - 1 ||
+    utcCheck.getUTCDate() !== day ||
+    utcCheck.getUTCHours() !== hour ||
+    utcCheck.getUTCMinutes() !== minute ||
+    utcCheck.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  let offsetMs = 0;
+  if (match[9] !== undefined) {
+    const tzSign = match[9] === "+" ? 1 : -1;
+    const tzHour = Number(match[10]);
+    const tzMinute = Number(match[11]);
+    if (tzHour > 23 || tzMinute > 59) {
+      return null;
+    }
+    offsetMs = tzSign * (tzHour * 60 + tzMinute) * 60_000;
+  }
+
+  const epochMs = utcCheck.getTime() + ms - offsetMs;
+  return Number.isFinite(epochMs) ? epochMs : null;
+}
+
 function computeDurationMs(startedAt: unknown, finishedAt: unknown): number | null {
-  if (typeof startedAt !== "string" || typeof finishedAt !== "string") {
-    return null;
-  }
-  const s = startedAt.trim();
-  const f = finishedAt.trim();
-  if (!s || !f) {
-    return null;
-  }
-  const startedMs = Date.parse(s);
-  const finishedMs = Date.parse(f);
-  if (!Number.isFinite(startedMs) || !Number.isFinite(finishedMs) || finishedMs < startedMs) {
+  const startedMs = parseStrictIsoTimestampMs(startedAt);
+  const finishedMs = parseStrictIsoTimestampMs(finishedAt);
+  if (startedMs === null || finishedMs === null || finishedMs < startedMs) {
     return null;
   }
   const elapsed = Math.round(finishedMs - startedMs);

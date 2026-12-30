@@ -6,6 +6,7 @@ import {
   CheckpointAdminClient,
   FetchAgentTransport,
   createCustomTransport,
+  isUnauthorizedSingleFlightTransport,
   readSseStream,
   withUnauthorizedSingleFlight,
   type AgentTransportRequest,
@@ -14,6 +15,7 @@ import {
   type RunCheckpoint,
   type RuntimeRoutingPolicy,
   type SeqCheckpointStore,
+  type TriggerEvolveRunDispatchRef,
   type UpdateRoutingRequest
 } from "../src/index.js";
 
@@ -447,5 +449,188 @@ describe("V1.5.0 · @tidaltolabs/agent-client AgentTransportPort 与 G1 类型�
     });
     expect(calls).toContain("GET /capabilities");
     expect(calls).toContain("PUT /routing");
+  });
+
+  it("R14-WEB-01: 静默 SSE stream 调用 abort() 不挂起且释放底层流", async () => {
+    // 1. FetchAgentTransport 原生 ReadableStream 挂起场景
+    const cancelNative = vi.fn();
+    const hungFetch = vi.fn(async () => {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start() {
+            // 故意不 enqueue 不 close，模拟静默 SSE
+          },
+          cancel() {
+            cancelNative();
+          }
+        }),
+        { status: 200, headers: { "Content-Type": "text/event-stream" } }
+      );
+    });
+    const fetchClient = new AgentClient({ fetchImpl: hungFetch as unknown as typeof fetch });
+    const ac1 = new AbortController();
+    const p1 = fetchClient.streamRun("r-hung", { signal: ac1.signal });
+    await new Promise((r) => setTimeout(r, 15));
+    ac1.abort();
+    const race1 = await Promise.race([
+      p1.then((v) => ({ outcome: "resolved", v })),
+      new Promise<{ outcome: string }>((r) => setTimeout(() => r({ outcome: "HUNG" }), 150))
+    ]);
+    expect(race1.outcome).toBe("resolved");
+    expect(cancelNative).toHaveBeenCalledTimes(1);
+
+    // 2. 纯 AsyncIterable 自定义 transport 挂起场景
+    const cancelCustom = vi.fn();
+    const customTransport = createCustomTransport(async () => ({
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+      cancel: cancelCustom,
+      async *stream() {
+        await new Promise<void>(() => {
+          // 永不 resolve，模拟静默自定义流
+        });
+      }
+    }));
+    const customClient = new AgentClient({ transport: customTransport });
+    const ac2 = new AbortController();
+    const p2 = customClient.streamRun("r-hung-2", { signal: ac2.signal });
+    await new Promise((r) => setTimeout(r, 15));
+    ac2.abort();
+    const race2 = await Promise.race([
+      p2.then((v) => ({ outcome: "resolved", v })),
+      new Promise<{ outcome: string }>((r) => setTimeout(() => r({ outcome: "HUNG" }), 150))
+    ]);
+    expect(race2.outcome).toBe("resolved");
+    expect(cancelCustom).toHaveBeenCalled();
+  });
+
+  it("R14-WEB-04: 叠用 withUnauthorizedSingleFlight 与 AgentClient.onUnauthorized 立即报错防双刷新", () => {
+    const wrapped = withUnauthorizedSingleFlight(
+      createCustomTransport(async () => ({ status: 200, headers: {}, data: {} })),
+      { onUnauthorized: async () => {} }
+    );
+    expect(isUnauthorizedSingleFlightTransport(wrapped)).toBe(true);
+    expect(() => new AgentClient({ transport: wrapped, onUnauthorized: async () => {} })).toThrow(
+      /DUPLICATE_UNAUTHORIZED_MIDDLEWARE|withUnauthorizedSingleFlight/
+    );
+  });
+
+  it("R14-WEB-05: 异步 seqStore 抛错在 done 后不误重连，startTurn 不丢弃已创建 Turn，getRunCheckpoint 抛不可重试错", async () => {
+    let streamCalls = 0;
+    const clearRunCheckpoint = vi.fn(async () => {
+      throw new Error("IndexedDB quota exceeded");
+    });
+    const saveRunCheckpoint = vi.fn(async () => {
+      throw new Error("IndexedDB closed");
+    });
+    const transport = createCustomTransport(async (req) => {
+      if (req.url.endsWith("/runs") && req.method === "POST") {
+        return {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+          data: { conversationUid: "c1", runId: "r-ok" }
+        };
+      }
+      if (req.url.includes("/runs/r-ok/stream")) {
+        streamCalls += 1;
+        return {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+          async *stream() {
+            yield formatSseFrame("run_started", { seq: 1, runId: "r-ok", conversationUid: "c1", mode: "default" });
+            yield formatSseFrame("done", { seq: 2, finishReason: "stop" });
+          }
+        };
+      }
+      throw new Error(`unexpected ${req.url}`);
+    });
+    const brokenStore: SeqCheckpointStore = {
+      async getRunCheckpoint() {
+        return null;
+      },
+      saveRunCheckpoint,
+      clearRunCheckpoint,
+      async getConversationRun() {
+        return null;
+      },
+      async clearConversationRun() {}
+    };
+    const client = new AgentClient({ transport, seqStore: brokenStore, maxRetries: 3, initialBackoffMs: 1 });
+    const started = await client.startTurn({ message: "hi" });
+    expect(started.runId).toBe("r-ok");
+    const lastSeq = await client.streamRun("r-ok");
+    expect(lastSeq).toBe(2);
+    expect(streamCalls).toBe(1);
+    expect(clearRunCheckpoint).toHaveBeenCalledTimes(1);
+
+    const getBrokenClient = new AgentClient({
+      transport,
+      maxRetries: 3,
+      initialBackoffMs: 1,
+      seqStore: {
+        ...brokenStore,
+        async getRunCheckpoint() {
+          throw new Error("read failure");
+        }
+      }
+    });
+    await expect(getBrokenClient.streamRun("r-ok")).rejects.toMatchObject({
+      code: "SEQ_STORE_ERROR",
+      retryable: false
+    });
+    expect(streamCalls).toBe(1);
+  });
+
+  it("R14-WEB-06 & R14-WEB-08: TriggerEvolveRunDispatchRef 泛型支持与 HTTP 304 跨实现统一 ok=true 返回 undefined", async () => {
+    const fetch304 = new FetchAgentTransport({
+      fetchImpl: (async () => new Response(null, { status: 304 })) as unknown as typeof fetch
+    });
+    const custom304 = createCustomTransport(async () => ({ status: 304, headers: {} }));
+    const fRes = await fetch304.send({ url: "https://example.test/r" });
+    const cRes = await custom304.send({ url: "https://example.test/r" });
+    expect(fRes.ok).toBe(true);
+    expect(cRes.ok).toBe(true);
+
+    const client304 = new AgentClient({ transport: fetch304 });
+    expect(await client304.requestJson("/r")).toBeUndefined();
+
+    const adminDispatch = new CheckpointAdminClient({
+      transport: createCustomTransport(async () => ({
+        status: 202,
+        headers: {},
+        data: {
+          evolveRunId: "ev-disp-1",
+          jobId: "job-1",
+          status: "queued",
+          backend: "webhook",
+          message: "dispatched",
+          metadata: null
+        }
+      }))
+    });
+    const ref = await adminDispatch.triggerEvolveRun<TriggerEvolveRunDispatchRef>({ runtimeKey: "rt-1" });
+    expect(ref.jobId).toBe("job-1");
+    expect(ref.backend).toBe("webhook");
+  });
+
+  it("R14-WEB-10: readSseStream 在宿主缺失 TextDecoder/TextEncoder 时纯 JS 兜底解码跨 chunk 多字节 UTF-8", async () => {
+    vi.stubGlobal("TextDecoder", undefined);
+    vi.stubGlobal("TextEncoder", undefined);
+    const full = formatSseFrame("content_delta", { seq: 1, delta: "中文兜底解码😀" });
+    const rawBytes = Buffer.from(full, "utf8");
+    // 在多字节字符中间切割验证 pending 字节缓存
+    const chineseIdx = rawBytes.indexOf(Buffer.from("中文", "utf8")) + 1;
+    const chunks = [rawBytes.subarray(0, chineseIdx), rawBytes.subarray(chineseIdx)];
+    async function* gen() {
+      for (const c of chunks) {
+        yield new Uint8Array(c);
+      }
+    }
+    const frames = [];
+    for await (const frame of readSseStream(gen())) {
+      frames.push(frame);
+    }
+    expect(frames).toHaveLength(1);
+    expect((frames[0] as { payload: { delta: string } }).payload.delta).toBe("中文兜底解码😀");
   });
 });

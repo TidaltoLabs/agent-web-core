@@ -21,6 +21,7 @@ import type {
   RoutingQueryParams,
   RuntimeRoutingPolicy,
   TriggerEvolveRunRequest,
+  TriggerEvolveRunResponse,
   UpdateRoutingRequest
 } from "./checkpoint-types.js";
 import {
@@ -645,14 +646,14 @@ export class CheckpointAdminClient {
   /**
    * 手动触发一条新的 Harness² 演进任务。
    */
-  async triggerEvolveRun(
+  async triggerEvolveRun<T extends TriggerEvolveRunResponse = EvolveRunRecord>(
     req: TriggerEvolveRunRequest = {},
     options?: RequestControlOptions
-  ): Promise<EvolveRunRecord> {
+  ): Promise<T> {
     if (req.baseCheckpointId) {
       assertValidCheckpointId(req.baseCheckpointId);
     }
-    return this.readJson<EvolveRunRecord>(this.endpoints.evolveRunTrigger, {
+    return this.readJson<T>(this.endpoints.evolveRunTrigger, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(req),

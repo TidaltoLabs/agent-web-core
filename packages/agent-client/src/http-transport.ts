@@ -4,6 +4,7 @@ import {
   FetchAgentTransport,
   SingleFlightRefresher,
   defaultParseEnvelopeError,
+  isUnauthorizedSingleFlightTransport,
   type AgentTransportPort,
   type AgentTransportRequest,
   type AgentTransportResponse,
@@ -56,6 +57,17 @@ export class AgentHttpTransport {
   constructor(options: AgentHttpTransportOptions) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
     this.credentials = options.credentials;
+    if (
+      options.onUnauthorized &&
+      options.transport &&
+      isUnauthorizedSingleFlightTransport(options.transport)
+    ) {
+      throw new AgentClientError(
+        "DUPLICATE_UNAUTHORIZED_MIDDLEWARE",
+        "检测到 transport 已包装 withUnauthorizedSingleFlight，请勿同时配置 onUnauthorized，以免触发双重 401 刷新重放。",
+        { retryable: false }
+      );
+    }
     this.port =
       options.transport ??
       new FetchAgentTransport({
@@ -185,7 +197,7 @@ export class AgentHttpTransport {
     const defaultHeaders: Record<string, string> =
       init.body !== undefined && !isNonJsonBody ? { "Content-Type": "application/json" } : {};
     const resp = await this.sendAuthedTransportRequest(pathname, init, defaultHeaders);
-    if (resp.status === 204 || resp.status === 205) {
+    if (resp.status === 204 || resp.status === 205 || resp.status === 304) {
       return undefined as T;
     }
     const text = await resp.text();

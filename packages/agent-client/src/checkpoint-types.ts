@@ -496,6 +496,24 @@ export interface TriggerEvolveRunRequest {
 }
 
 /**
+ * 通过 `job_dispatcher` 异步投递触发演进任务时后端返回的派发引用响应体。
+ */
+export interface TriggerEvolveRunDispatchRef {
+  readonly evolveRunId: string;
+  readonly jobId: string;
+  readonly status: string;
+  readonly backend: string;
+  readonly message?: string | null;
+  readonly metadata?: Readonly<Record<string, unknown>> | null;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * 手动触发 Harness² 演进任务的兼容响应联合类型（同步回调返回 `EvolveRunRecord`，`job_dispatcher` 模式返回 `TriggerEvolveRunDispatchRef`）。
+ */
+export type TriggerEvolveRunResponse = EvolveRunRecord | TriggerEvolveRunDispatchRef;
+
+/**
  * 取消演进任务响应体（对齐后端 `CancelEvolveRunResponse`）。
  */
 export interface CancelEvolveRunResponse {

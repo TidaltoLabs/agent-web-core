@@ -277,5 +277,145 @@ describe("V1.5.0 · @tidaltolabs/agent-state 结构化客户端端口、FrameBat
     const evalOnly = parseEvalReportDiagnostics({ diagScore: 0.8 });
     expect(buildEvolveNarrativeFacts(evalOnly).durationMs).toBeNull();
     expect(buildEvolveNarrativeFacts(null).durationMs).toBeNull();
+
+    // R14-WEB-02: 严格 ISO 8601 校验（显式时区 + 拒绝进位日期/垃圾串/不同时区偏移换算）
+    const tzOffset = parseEvolveRunDiagnostics({
+      evolveRunId: "ev-tz",
+      stage: "promoted",
+      startedAt: "2026-12-30T18:00:00+08:00",
+      finishedAt: "2026-12-30T10:01:00Z"
+    });
+    expect(buildEvolveNarrativeFacts(tzOffset).durationMs).toBe(60_000);
+
+    for (const [s, f] of [
+      ["2026-12-30T10:00:00", "2026-12-30T10:01:00Z"], // naive ISO 无时区
+      ["2026-02-30T10:00:00Z", "2026-03-02T10:01:00Z"], // V8 进位非法日期
+      ["1", "2026-12-30T10:01:00Z"], // 垃圾串
+      ["2026-12-30T10:00:00+25:00", "2026-12-30T10:01:00Z"] // 非法时区偏移
+    ]) {
+      const badRun = parseEvolveRunDiagnostics({
+        evolveRunId: "ev-bad",
+        stage: "failed",
+        startedAt: s,
+        finishedAt: f
+      });
+      expect(buildEvolveNarrativeFacts(badRun).durationMs).toBeNull();
+    }
+  });
+
+  it("R14-WEB-03: executeResumeIfActive 在异步 getConversationRun 期间 dispose 或并发 sendMessage 不竞态", async () => {
+    let resolveCkpt!: () => void;
+    const ckptGate = new Promise<void>((r) => {
+      resolveCkpt = r;
+    });
+    const getActiveRun = vi.fn(async () => ({ activeRunId: null }));
+    let sendAborted = false;
+    const sessionClient: ConversationSessionClientPort = {
+      seqStore: {
+        async getConversationRun() {
+          await ckptGate;
+          return null;
+        },
+        async clearConversationRun() {}
+      },
+      listConversations: async () => [],
+      createConversation: async () => ({
+        conversationUid: "c1",
+        userId: "u1",
+        mode: "default",
+        title: "t",
+        messageCount: 0
+      }),
+      deleteConversation: async () => ({ deleted: true }),
+      getConversationDetail: async () => ({
+        conversation: {
+          conversationUid: "c1",
+          userId: "u1",
+          mode: "default",
+          title: "t",
+          messageCount: 0
+        },
+        messages: [],
+        activeRunId: null
+      }),
+      getActiveRun,
+      startTurn: async () => ({ conversationUid: "c1", runId: "r-send" }),
+      streamTurnDirect: async () => 0,
+      streamRun: async (_rid, opts) => {
+        await new Promise<void>((resolve) => {
+          opts?.signal?.addEventListener("abort", () => {
+            sendAborted = true;
+            resolve();
+          });
+          setTimeout(resolve, 40);
+        });
+        return 0;
+      },
+      cancelRun: async () => ({ cancelled: true })
+    };
+
+    // 1. dispose 后不再发 getActiveRun
+    const s1 = new ConversationSessionController({ client: sessionClient });
+    const resumeP1 = s1.resumeIfActive("c1");
+    s1.dispose();
+    resolveCkpt();
+    expect(await resumeP1).toBeNull();
+    expect(getActiveRun).not.toHaveBeenCalled();
+
+    // 2. 并发 sendMessage 启动后，延迟返回的 resumeIfActive 不抢占/中止 sendMessage
+    let resolveCkpt2!: () => void;
+    const ckptGate2 = new Promise<void>((r) => {
+      resolveCkpt2 = r;
+    });
+    const s2 = new ConversationSessionController({
+      client: {
+        ...sessionClient,
+        seqStore: {
+          async getConversationRun() {
+            await ckptGate2;
+            return null;
+          },
+          async clearConversationRun() {}
+        }
+      },
+      conversationsEnabled: true
+    });
+    const resumeP2 = s2.resumeIfActive("c1");
+    const sendP = s2.sendMessage("hello");
+    await new Promise((r) => setTimeout(r, 10));
+    resolveCkpt2();
+    await Promise.all([resumeP2, sendP]);
+    expect(sendAborted).toBe(false);
+    expect(getActiveRun).not.toHaveBeenCalled();
+    s2.dispose();
+  });
+
+  it("R14-WEB-09: surfaceFiles 按非空 path 去重且嵌套 evalSet / replayStats 字段级互补合并", () => {
+    const merged = mergeEvalReportDiagnostics(
+      {
+        diag: { pass_rate: 0.8 },
+        replay_stats: { hits: 5, misses: 0 }
+      },
+      {
+        diag: { pass_rate: 0.5, sample_size: 10, failure_breakdown: { timeout: 2 } },
+        replay_stats: { hits: 1, misses: 9, real_handler_calls: 0, fixture_entries: 4 }
+      },
+      {
+        surfaceFiles: [
+          { path: "a.md", content: "abc" },
+          { path: "a.md", content: "abcdef" },
+          { path: "b.md", content: "xy" },
+          { content: "z" }
+        ]
+      }
+    );
+    expect(merged.promptChars).toBe(6); // 3 (a.md) + 2 (b.md) + 1 (unkeyed)
+    expect(merged.diag?.passRate).toBe(0.8);
+    expect(merged.diag?.sampleSize).toBe(10);
+    expect(merged.diag?.failureBreakdown).toEqual({ timeout: 2 });
+    expect(merged.replayStats?.hits).toBe(5);
+    expect(merged.replayStats?.misses).toBe(0);
+    expect(merged.replayStats?.realHandlerCalls).toBe(0);
+    expect(merged.replayStats?.fixtureEntries).toBe(4);
   });
 });

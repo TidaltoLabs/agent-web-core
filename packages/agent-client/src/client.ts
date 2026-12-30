@@ -24,6 +24,7 @@ import type {
   RoutingQueryParams,
   RuntimeRoutingPolicy,
   TriggerEvolveRunRequest,
+  TriggerEvolveRunResponse,
   UpdateRoutingRequest
 } from "./checkpoint-types.js";
 import {
@@ -152,12 +153,16 @@ export class AgentClient {
       body: JSON.stringify(req),
       signal: options?.signal
     });
-    await this.seqStore.saveRunCheckpoint({
-      conversationUid: res.conversationUid,
-      runId: res.runId,
-      lastSeq: 0,
-      updatedAt: Date.now()
-    });
+    try {
+      await this.seqStore.saveRunCheckpoint({
+        conversationUid: res.conversationUid,
+        runId: res.runId,
+        lastSeq: 0,
+        updatedAt: Date.now()
+      });
+    } catch {
+      // 服务端已接收 Turn，不因本地检查点存储异常丢弃已创建的运行标识
+    }
     return res;
   }
 
@@ -565,11 +570,11 @@ export class AgentClient {
   /**
    * 手动触发一条 Harness² 演进任务（受 401 单飞刷新保护）。
    */
-  async triggerEvolveRun(
+  async triggerEvolveRun<T extends TriggerEvolveRunResponse = EvolveRunRecord>(
     req?: TriggerEvolveRunRequest,
     options?: RequestControlOptions
-  ): Promise<EvolveRunRecord> {
-    return this.checkpointAdmin.triggerEvolveRun(req, options);
+  ): Promise<T> {
+    return this.checkpointAdmin.triggerEvolveRun<T>(req, options);
   }
 
   /**

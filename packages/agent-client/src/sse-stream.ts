@@ -103,9 +103,21 @@ export class SseStreamRunner {
         retryable: parsed.retryable
       });
     }
-    const sseSource = typeof resp.stream === "function" ? resp.stream() : (resp.body ?? null);
+    // 优先消费原生 ReadableStream body，确保 abort() 立即取消底层读流不挂起
+    const sseSource = resp.body ?? (typeof resp.stream === "function" ? resp.stream() : null);
     if (!sseSource) {
       throw new AgentClientError("STREAM_EMPTY_BODY", "流响应体为空", { retryable: true });
+    }
+
+    const onAbortResp = () => {
+      void Promise.resolve(resp.cancel?.()).catch(() => undefined);
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbortResp();
+        return state.cursor;
+      }
+      options.signal.addEventListener("abort", onAbortResp, { once: true });
     }
 
     let sawTerminal = false;
@@ -166,23 +178,42 @@ export class SseStreamRunner {
         if (TERMINAL_EVENT_SET.has(frame.event)) {
           sawTerminal = true;
           if (state.runId) {
-            await this.seqStore.clearRunCheckpoint(state.runId);
+            try {
+              await this.seqStore.clearRunCheckpoint(state.runId);
+            } catch {
+              // 终态已达，隔离本地存储异常以防误触发断点重连或吞掉终态结果
+            }
           }
           return state.cursor;
         }
         if (state.runId) {
-          await this.seqStore.saveRunCheckpoint({
-            conversationUid: state.conversationUid,
-            runId: state.runId,
-            lastSeq: state.cursor,
-            updatedAt: Date.now()
-          });
+          try {
+            await this.seqStore.saveRunCheckpoint({
+              conversationUid: state.conversationUid,
+              runId: state.runId,
+              lastSeq: state.cursor,
+              updatedAt: Date.now()
+            });
+          } catch {
+            // 本地检查点写入失败不阻断当前活跃流，避免误判定为网络断流重连
+          }
         }
       }
     } finally {
-      await iter.return?.().catch(() => undefined);
+      options.signal?.removeEventListener("abort", onAbortResp);
+      if (options.signal?.aborted) {
+        void Promise.resolve(resp.cancel?.()).catch(() => undefined);
+        void iter.return?.().catch(() => undefined);
+      } else {
+        await iter.return?.().catch(() => undefined);
+        await Promise.resolve(resp.cancel?.()).catch(() => undefined);
+      }
       if (!sawTerminal) {
-        await this.seqStore.flush?.();
+        try {
+          await this.seqStore.flush?.();
+        } catch {
+          // 隔离非终态刷盘异常
+        }
       }
     }
 
@@ -257,7 +288,16 @@ export class SseStreamRunner {
     credentials?: RequestCredentials,
     initialTotalReconnects = initialAttempt
   ): Promise<number> {
-    const existing = await this.seqStore.getRunCheckpoint(runId);
+    let existing: Awaited<ReturnType<SeqCheckpointStore["getRunCheckpoint"]>>;
+    try {
+      existing = await this.seqStore.getRunCheckpoint(runId);
+    } catch (err) {
+      throw new AgentClientError(
+        "SEQ_STORE_ERROR",
+        `读取运行断点失败: ${err instanceof Error ? err.message : String(err)}`,
+        { retryable: false, cause: err }
+      );
+    }
     const state: StreamCursorState = {
       runId,
       conversationUid: options.conversationUid ?? existing?.conversationUid,

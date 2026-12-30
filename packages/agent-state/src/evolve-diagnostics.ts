@@ -691,6 +691,49 @@ function parseSingleEvalReportDiagnostics(
   };
 }
 
+function mergeEvalSet(
+  primary: EvalSetDiagnosticsView | null,
+  fallback: EvalSetDiagnosticsView | null
+): EvalSetDiagnosticsView | null {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  return {
+    setName: primary.setName,
+    name: primary.name || fallback.name,
+    passRate: primary.passRate ?? fallback.passRate,
+    sampleSize: primary.sampleSize ?? fallback.sampleSize,
+    passedCount: primary.passedCount ?? fallback.passedCount,
+    failureBreakdown:
+      Object.keys(primary.failureBreakdown).length > 0
+        ? primary.failureBreakdown
+        : fallback.failureBreakdown,
+    sampleNotes: primary.sampleNotes.length > 0 ? primary.sampleNotes : fallback.sampleNotes
+  };
+}
+
+function mergeReplayStats(
+  primary: EvolveReplayStatsView | null,
+  fallback: EvolveReplayStatsView | null
+): EvolveReplayStatsView | null {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  return {
+    hits: primary.hits ?? fallback.hits,
+    misses: primary.misses ?? fallback.misses,
+    hitRate: primary.hitRate ?? fallback.hitRate,
+    missedTools: primary.missedTools ?? fallback.missedTools,
+    realHandlerCalls: primary.realHandlerCalls ?? fallback.realHandlerCalls,
+    fixtureEntries: primary.fixtureEntries ?? fallback.fixtureEntries,
+    fixtureSha256: primary.fixtureSha256 ?? fallback.fixtureSha256,
+    offlineOnly: primary.offlineOnly ?? fallback.offlineOnly,
+    onMiss: primary.onMiss ?? fallback.onMiss,
+    recordedCalls: primary.recordedCalls ?? fallback.recordedCalls,
+    skippedCalls: primary.skippedCalls ?? fallback.skippedCalls,
+    totalCalls: primary.totalCalls ?? fallback.totalCalls,
+    uniqueTools: primary.uniqueTools ?? fallback.uniqueTools
+  };
+}
+
 function mergeEvalSnapshot(
   primary: EvalSnapshotDiagnosticsView | null,
   fallback: EvalSnapshotDiagnosticsView | null
@@ -698,9 +741,9 @@ function mergeEvalSnapshot(
   if (!primary) return fallback;
   if (!fallback) return primary;
   return {
-    diag: primary.diag ?? fallback.diag,
-    regression: primary.regression ?? fallback.regression,
-    holdout: primary.holdout ?? fallback.holdout,
+    diag: mergeEvalSet(primary.diag, fallback.diag),
+    regression: mergeEvalSet(primary.regression, fallback.regression),
+    holdout: mergeEvalSet(primary.holdout, fallback.holdout),
     toolErrorRate: primary.toolErrorRate ?? fallback.toolErrorRate,
     avgSteps: primary.avgSteps ?? fallback.avgSteps,
     costUsd: primary.costUsd ?? fallback.costUsd
@@ -727,9 +770,9 @@ function mergeEvalViews(
     baseline: mergeEvalSnapshot(primary.baseline, fallback.baseline),
     candidate: mergeEvalSnapshot(primary.candidate, fallback.candidate),
     candidateSource: primary.candidateSource ?? fallback.candidateSource,
-    diag: primary.diag ?? fallback.diag,
-    regression: primary.regression ?? fallback.regression,
-    holdout: primary.holdout ?? fallback.holdout,
+    diag: mergeEvalSet(primary.diag, fallback.diag),
+    regression: mergeEvalSet(primary.regression, fallback.regression),
+    holdout: mergeEvalSet(primary.holdout, fallback.holdout),
     outcomes: primary.outcomes.length > 0 ? primary.outcomes : fallback.outcomes,
     tokenBreakdown: {
       promptTokens: primary.tokenBreakdown.promptTokens ?? fallback.tokenBreakdown.promptTokens,
@@ -739,7 +782,7 @@ function mergeEvalViews(
       reasoningTokens:
         primary.tokenBreakdown.reasoningTokens ?? fallback.tokenBreakdown.reasoningTokens
     },
-    replayStats: primary.replayStats ?? fallback.replayStats
+    replayStats: mergeReplayStats(primary.replayStats, fallback.replayStats)
   };
 }
 
@@ -749,15 +792,31 @@ function computeSurfaceFilesPromptChars(
   if (!Array.isArray(surfaceFiles)) {
     return null;
   }
-  let total = 0;
+  const byPath = new Map<string, number>();
+  let unkeyedTotal = 0;
   let hasValid = false;
   for (const item of surfaceFiles) {
-    if (item && typeof item === "object" && typeof item.content === "string") {
-      total += item.content.length;
-      hasValid = true;
+    if (!item || typeof item !== "object" || typeof item.content !== "string") {
+      continue;
+    }
+    hasValid = true;
+    const rawPath = typeof item.path === "string" ? item.path.trim() : "";
+    if (rawPath.length > 0) {
+      if (!byPath.has(rawPath)) {
+        byPath.set(rawPath, item.content.length);
+      }
+    } else {
+      unkeyedTotal += item.content.length;
     }
   }
-  return hasValid ? total : null;
+  if (!hasValid) {
+    return null;
+  }
+  let total = unkeyedTotal;
+  for (const len of byPath.values()) {
+    total += len;
+  }
+  return total;
 }
 
 /**

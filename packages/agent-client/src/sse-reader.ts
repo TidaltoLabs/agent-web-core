@@ -1,5 +1,6 @@
 import { parseSseFrame, type SseEventFrame } from "@tidaltolabs/agent-protocol";
 import { AgentClientError } from "./errors.js";
+import { decodeUtf8Bytes, encodeUtf8Bytes } from "./transport-port.js";
 
 /** 单个未闭合 SSE 缓冲区默认最大 UTF-8 字节数（4 MiB）。 */
 const DEFAULT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -130,22 +131,95 @@ function isReadableStream(
  * @param options - 可选读取配置（含 `maxBufferBytes` 缓冲区上限）
  * @returns 异步迭代产出的强类型 SSE 事件帧
  */
+/**
+ * 纯 JS 兜底流式 UTF-8 解码器（在宿主缺失 `TextDecoder` 时缓存跨 chunk 不完整多字节尾序列）。
+ */
+function createUtf8ChunkDecoder(): {
+  decode: (bytes: Uint8Array, stream?: boolean) => string;
+  flush: () => string;
+} {
+  if (typeof globalThis.TextDecoder === "function") {
+    const native = new globalThis.TextDecoder("utf-8");
+    return {
+      decode: (bytes, stream = true) => native.decode(bytes, { stream }),
+      flush: () => native.decode()
+    };
+  }
+  let pending = new Uint8Array(0);
+  const splitTrailingIncomplete = (data: Uint8Array): [Uint8Array, Uint8Array] => {
+    const len = data.length;
+    if (len === 0) return [data, new Uint8Array(0)];
+    // 从末尾最多回扫 3 字节寻找未完成的多字节 UTF-8 起始字节
+    for (let back = 1; back <= Math.min(3, len); back += 1) {
+      const idx = len - back;
+      const b = data[idx]!;
+      if ((b & 0xc0) === 0x80) {
+        continue;
+      }
+      const expected = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc2 ? 2 : 1;
+      if (back < expected) {
+        return [data.subarray(0, idx), data.subarray(idx)];
+      }
+      break;
+    }
+    return [data, new Uint8Array(0)];
+  };
+  return {
+    decode(bytes, stream = true) {
+      if (!stream) {
+        if (pending.length === 0) return decodeUtf8Bytes(bytes);
+        const combined = new Uint8Array(pending.length + bytes.length);
+        combined.set(pending);
+        combined.set(bytes, pending.length);
+        pending = new Uint8Array(0);
+        return decodeUtf8Bytes(combined);
+      }
+      const combined =
+        pending.length > 0
+          ? (() => {
+              const out = new Uint8Array(pending.length + bytes.length);
+              out.set(pending);
+              out.set(bytes, pending.length);
+              return out;
+            })()
+          : bytes;
+      const [ready, rest] = splitTrailingIncomplete(combined);
+      pending = rest.length > 0 ? rest.slice() : new Uint8Array(0);
+      return ready.length > 0 ? decodeUtf8Bytes(ready) : "";
+    },
+    flush() {
+      if (pending.length === 0) return "";
+      const out = decodeUtf8Bytes(pending);
+      pending = new Uint8Array(0);
+      return out;
+    }
+  };
+}
+
 export async function* readSseStream(
   body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array | string>,
   signal?: AbortSignal,
   options?: ReadSseStreamOptions
 ): AsyncGenerator<SseEventFrame, void, void> {
-  const decoder = new TextDecoder("utf-8");
+  const decoder = createUtf8ChunkDecoder();
   const maxBufferBytes = options?.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
   const enforceLimit = Number.isFinite(maxBufferBytes) && maxBufferBytes > 0;
-  const encoder = enforceLimit ? new TextEncoder() : null;
+  const measureUtf8Bytes = (text: string): number => encodeUtf8Bytes(text).byteLength;
   let buffer = "";
   let bufferBytes = 0;
 
   const reader = isReadableStream(body) ? body.getReader() : null;
   const asyncIter = reader ? null : body[Symbol.asyncIterator]();
 
+  let resolveAbortRace: (() => void) | null = null;
+  const abortRacePromise = asyncIter
+    ? new Promise<{ value: undefined; done: true }>((resolve) => {
+        resolveAbortRace = () => resolve({ value: undefined, done: true });
+      })
+    : null;
+
   const cancelSource = (): void => {
+    resolveAbortRace?.();
     if (reader) {
       void reader.cancel().catch(() => undefined);
     } else if (asyncIter?.return) {
@@ -157,14 +231,13 @@ export async function* readSseStream(
   };
   if (signal) {
     if (signal.aborted) {
-      try {
-        if (reader) {
-          await reader.cancel();
-        } else if (asyncIter?.return) {
-          await asyncIter.return();
+      cancelSource();
+      if (reader) {
+        try {
+          reader.releaseLock();
+        } catch {
+          // 忽略已释放锁
         }
-      } catch {
-        // 忽略已关闭流的 cancel 异常
       }
       return;
     }
@@ -183,7 +256,16 @@ export async function* readSseStream(
         value = res.value;
         done = res.done;
       } else {
-        const res = await asyncIter!.next();
+        const nextPromise = asyncIter!.next();
+        const res =
+          signal && abortRacePromise
+            ? await Promise.race([nextPromise, abortRacePromise])
+            : await nextPromise;
+        // 避免 abort 后原 nextPromise 异步 reject 触发未处理异常
+        if (signal?.aborted) {
+          void nextPromise.catch(() => undefined);
+          return;
+        }
         value = res.value;
         done = Boolean(res.done);
       }
@@ -194,7 +276,7 @@ export async function* readSseStream(
         continue;
       }
       if (typeof value === "string") {
-        const chunkBytes = encoder ? encoder.encode(value).byteLength : value.length;
+        const chunkBytes = enforceLimit ? measureUtf8Bytes(value) : 0;
         bufferBytes += chunkBytes;
         if (
           enforceLimit &&
@@ -227,7 +309,7 @@ export async function* readSseStream(
             { retryable: false }
           );
         }
-        buffer += decoder.decode(bytes, { stream: true });
+        buffer += decoder.decode(bytes, true);
       }
       const prevBufferLen = buffer.length;
       const { frames, rest } = drainSseBuffer(buffer);
@@ -236,7 +318,7 @@ export async function* readSseStream(
       if (rest.length === 0) {
         bufferBytes = 0;
       } else if (frames.length > 0 || rest.length < prevBufferLen) {
-        bufferBytes = encoder ? encoder.encode(rest).byteLength : 0;
+        bufferBytes = enforceLimit ? measureUtf8Bytes(rest) : 0;
       }
       if (enforceLimit && bufferBytes > maxBufferBytes) {
         throw new AgentClientError(
@@ -250,7 +332,7 @@ export async function* readSseStream(
       }
     }
 
-    buffer += decoder.decode();
+    buffer += decoder.flush();
     if (!signal?.aborted && buffer.trim().length > 0) {
       const { frames } = drainSseBuffer(`${buffer}\n\n`);
       for (const raw of frames) {
@@ -269,9 +351,18 @@ export async function* readSseStream(
     signal?.removeEventListener("abort", onAbort);
     try {
       if (reader) {
-        await reader.cancel();
+        if (signal?.aborted) {
+          void reader.cancel().catch(() => undefined);
+        } else {
+          await reader.cancel();
+        }
+        reader.releaseLock();
       } else if (asyncIter?.return) {
-        await asyncIter.return();
+        if (signal?.aborted) {
+          void asyncIter.return().catch(() => undefined);
+        } else {
+          await asyncIter.return();
+        }
       }
     } catch {
       // 忽略已关闭流的 cancel 异常

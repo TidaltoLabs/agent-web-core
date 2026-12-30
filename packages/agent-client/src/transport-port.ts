@@ -248,7 +248,7 @@ export function decodeUtf8Bytes(bytes: Uint8Array): string {
 /**
  * 安全编码 UTF-8 字符串为字节数组（兼容缺失 `TextEncoder` 的精简宿主）。
  */
-function encodeUtf8Bytes(text: string): Uint8Array {
+export function encodeUtf8Bytes(text: string): Uint8Array {
   if (typeof globalThis.TextEncoder === "function") {
     return new globalThis.TextEncoder().encode(text);
   }
@@ -366,7 +366,7 @@ function isReadableStreamLike(value: unknown): value is ReadableStream<Uint8Arra
 }
 
 /**
- * 将 WHATWG `ReadableStream<Uint8Array>` 转换为 `AsyncIterable<Uint8Array>`，退出时自动释放读取锁。
+ * 将 WHATWG `ReadableStream<Uint8Array>` 转换为 `AsyncIterable<Uint8Array>`，退出时自动取消并释放读取锁。
  */
 export async function* readableStreamToAsyncIterable(
   stream: ReadableStream<Uint8Array>
@@ -387,8 +387,25 @@ export async function* readableStreamToAsyncIterable(
       await reader.cancel();
     } catch {
       // 忽略已关闭流的 cancel 异常
+    } finally {
+      reader.releaseLock();
     }
   }
+}
+
+const UNAUTHORIZED_SINGLE_FLIGHT_MARK = Symbol.for(
+  "@tidaltolabs/agent-client/unauthorized-single-flight"
+);
+
+/**
+ * 判断传入的 `AgentTransportPort` 是否已经由 `withUnauthorizedSingleFlight` 包装。
+ */
+export function isUnauthorizedSingleFlightTransport(transport: unknown): boolean {
+  return (
+    transport !== null &&
+    typeof transport === "object" &&
+    (transport as Record<PropertyKey, unknown>)[UNAUTHORIZED_SINGLE_FLIGHT_MARK] === true
+  );
 }
 
 /**
@@ -443,13 +460,13 @@ export class SingleFlightRefresher {
 }
 
 /**
- * 包装原生 `Response` 为标准 `AgentTransportResponse`。
+ * 包装原生 `Response` 为标准 `AgentTransportResponse`（与 `createCustomTransport` 统一将 HTTP `304` 视为 `ok: true`）。
  */
 export function wrapFetchResponse(resp: Response): AgentTransportResponse {
   const headers = normalizeTransportHeaders(resp.headers);
   return {
     status: resp.status,
-    ok: resp.ok,
+    ok: resp.ok || resp.status === 304,
     headers,
     body: resp.body,
     rawResponse: resp,
@@ -679,7 +696,8 @@ export function withUnauthorizedSingleFlight(
   const refresher = new SingleFlightRefresher(options.onUnauthorized);
   const checkUnauthorized = options.isUnauthorized ?? ((res: AgentTransportResponse) => res.status === 401);
 
-  return {
+  const wrapped: AgentTransportPort & { [UNAUTHORIZED_SINGLE_FLIGHT_MARK]: true } = {
+    [UNAUTHORIZED_SINGLE_FLIGHT_MARK]: true,
     async send(req: AgentTransportRequest): Promise<AgentTransportResponse> {
       const requestEpoch = refresher.epoch;
       let resp = await transport.send(req);
@@ -717,6 +735,7 @@ export function withUnauthorizedSingleFlight(
       return resp;
     }
   };
+  return wrapped;
 }
 
 /**

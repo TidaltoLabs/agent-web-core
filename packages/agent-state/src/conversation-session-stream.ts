@@ -161,10 +161,7 @@ export async function executeResumeIfActive(
     return null;
   }
   const prevCid = curState.currentConversationUid;
-  const wasActive =
-    curState.streaming ||
-    curState.activeRunId !== null ||
-    (await host.client.seqStore.getConversationRun(targetCid)) !== null;
+  const prevActive = curState.streaming || curState.activeRunId !== null;
   const epoch = host.nextOpEpoch();
   host.cancelStreamHandle();
   const ac = new AbortController();
@@ -173,13 +170,31 @@ export async function executeResumeIfActive(
   host.taskBoard?.bindConversation(targetCid);
   let enteredStream = false;
   try {
+    let hasLocalCheckpoint = false;
+    try {
+      hasLocalCheckpoint = (await host.client.seqStore.getConversationRun(targetCid)) !== null;
+    } catch {
+      // 异步 seqStore 读取失败不阻断活跃运行探测
+      hasLocalCheckpoint = false;
+    }
+    if (host.isDisposed() || host.isStale(epoch, ac)) {
+      return null;
+    }
+    const wasActive = prevActive || hasLocalCheckpoint;
     const active = await host.client.getActiveRun(targetCid);
     if (host.isStale(epoch, ac)) {
       return null;
     }
     const targetRunId = active.activeRunId;
     if (!targetRunId) {
-      await host.client.seqStore.clearConversationRun(targetCid);
+      try {
+        await host.client.seqStore.clearConversationRun(targetCid);
+      } catch {
+        // 隔离本地检查点清理异常
+      }
+      if (host.isDisposed() || host.isStale(epoch, ac)) {
+        return null;
+      }
       if (wasActive && targetCid === host.getState().currentConversationUid) {
         if (!host.isConversationsEnabled()) {
           host.finishStreamWithoutDetail(ac, targetCid);
