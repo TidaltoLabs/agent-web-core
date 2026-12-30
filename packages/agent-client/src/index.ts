@@ -53,6 +53,8 @@ export type {
   CheckpointStatus,
   EvalSampleNote,
   EvalSetSummaryView,
+  EvolveAdminHeadersLike,
+  EvolveAdminRawResponse,
   EvolveAdminTransport,
   EvolveOutcomeSummary,
   EvolveReplayStats,

@@ -1,6 +1,9 @@
 export {
+  DEFAULT_OVERFIT_GAP_THRESHOLD,
   buildConvergenceSeriesLines,
   detectOverfitSuspected,
+  detectOverfitWarnings,
+  formatShortSha,
   normalizeCheckpointConvergencePoint,
   normalizeCheckpointSeriesState,
   toNullableFiniteScore,
@@ -11,8 +14,29 @@ export {
   type EvolveRunRecord,
   type EvolveRunStage,
   type NormalizeCheckpointSeriesOptions,
-  type OverfitDetectionOptions
+  type OverfitDetectionOptions,
+  type OverfitWarningItem
 } from "./checkpoint-series.js";
+export {
+  flattenThreeSetDiagnostics,
+  parseEvalReportDiagnostics,
+  parseEvolveReplayStats,
+  parseEvolveRunDiagnostics,
+  parseEvolveTokenBreakdown,
+  type EvalCandidateSource,
+  type EvalReportDiagnosticsView,
+  type EvalSampleNoteView,
+  type EvalSetDiagnosticsView,
+  type EvalSetName,
+  type EvalSnapshotDiagnosticsView,
+  type EvolveDiagnosticsParseOptions,
+  type EvolveFailureSummaryItem,
+  type EvolveOutcomeDiagnosticsView,
+  type EvolveReplayStatsView,
+  type EvolveRunDiagnosticsView,
+  type EvolveTokenBreakdownView,
+  type ThreeSetDiagnosticRow
+} from "./evolve-diagnostics.js";
 export {
   ConversationSessionController,
   normalizeConversationTurns,

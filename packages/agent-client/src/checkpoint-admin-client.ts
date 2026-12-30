@@ -12,6 +12,8 @@ import type {
   CheckpointRecord,
   CheckpointReviewRequest,
   CheckpointReviewResponse,
+  EvolveAdminHeadersLike,
+  EvolveAdminRawResponse,
   EvolveAdminTransport,
   EvolveRunListParams,
   EvolveRunListResult,
@@ -52,8 +54,8 @@ export type CheckpointAdminEndpoints = Pick<
 export interface CheckpointAdminClientOptions {
   /** 最小传输适配器（仅需 `requestJson` + `requestRaw`），兼容企业宿主自有 Axios/Fetch 单例。 */
   readonly transport: EvolveAdminTransport;
-  /** 可选企业响应信封解包钩子；配置后会通过 `requestRaw` 拿到真实 `Response` 后解析并解包（允许抛 `AgentClientError`）。 */
-  readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
+  /** 可选企业响应信封解包钩子；配置后会通过 `requestRaw` 拿到响应对象后解析并解包（允许抛 `AgentClientError`）。 */
+  unwrapResponse?(raw: unknown, response: Response | EvolveAdminRawResponse): unknown;
   /** 可选的管理端点路径覆写表。 */
   readonly endpoints?: Partial<CheckpointAdminEndpoints>;
 }
@@ -220,13 +222,160 @@ function normalizeInspectionQuery(
 }
 
 /**
+ * 从框架无关的响应头对象（`Headers`、普通键值字典或 `{ get(name) }`）按大小写不敏感读取指定头值。
+ */
+function readHeader(
+  headers: EvolveAdminHeadersLike | null | undefined,
+  name: string
+): string | null {
+  if (!headers) {
+    return null;
+  }
+  if (typeof (headers as { get?: unknown }).get === "function") {
+    const val = (headers as { get: (n: string) => string | null | undefined }).get(name);
+    return typeof val === "string" ? val : null;
+  }
+  const record = headers as Readonly<Record<string, string | null | undefined>>;
+  if (Object.hasOwn(record, name)) {
+    const direct = record[name];
+    return typeof direct === "string" ? direct : null;
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(record)) {
+    if (k.toLowerCase() === lower) {
+      return typeof v === "string" ? v : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 判断框架无关响应对象是否处于 HTTP 2xx 成功状态。
+ */
+function isResponseOk(resp: Response | EvolveAdminRawResponse): boolean {
+  return typeof resp.ok === "boolean" ? resp.ok : resp.status >= 200 && resp.status < 300;
+}
+
+/**
+ * 从响应对象尽可能读取错误正文文本（异常静默回退为空串）。
+ */
+async function readErrorBodyText(resp: Response | EvolveAdminRawResponse): Promise<string> {
+  try {
+    if (typeof resp.text === "function") {
+      return await resp.text();
+    }
+    if (typeof resp.bytes === "function") {
+      return new TextDecoder().decode(await resp.bytes());
+    }
+    if (typeof resp.json === "function") {
+      const parsed = await resp.json();
+      return typeof parsed === "string" ? parsed : JSON.stringify(parsed ?? "");
+    }
+    if (typeof resp.blob === "function") {
+      return await (await resp.blob()).text();
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+/**
+ * 从框架无关响应对象解析 JSON 载荷（优先 `text()` 以保留空体与统一 `INVALID_JSON_RESPONSE` 错误语义）。
+ */
+async function readParsedJson(
+  resp: Response | EvolveAdminRawResponse
+): Promise<{ empty: true } | { empty: false; value: unknown }> {
+  if (resp.status === 204 || resp.status === 205) {
+    return { empty: true };
+  }
+  if (typeof resp.text === "function") {
+    const text = await resp.text();
+    if (text.trim() === "") {
+      return { empty: true };
+    }
+    try {
+      return { empty: false, value: JSON.parse(text) };
+    } catch (err) {
+      throw new AgentClientError(
+        "INVALID_JSON_RESPONSE",
+        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        { status: resp.status, retryable: false, cause: err }
+      );
+    }
+  }
+  if (typeof resp.json === "function") {
+    try {
+      return { empty: false, value: await resp.json() };
+    } catch (err) {
+      throw new AgentClientError(
+        "INVALID_JSON_RESPONSE",
+        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        { status: resp.status, retryable: false, cause: err }
+      );
+    }
+  }
+  if (typeof resp.bytes === "function" || typeof resp.blob === "function") {
+    const text =
+      typeof resp.bytes === "function"
+        ? new TextDecoder().decode(await resp.bytes())
+        : await (await resp.blob!()).text();
+    if (text.trim() === "") {
+      return { empty: true };
+    }
+    try {
+      return { empty: false, value: JSON.parse(text) };
+    } catch (err) {
+      throw new AgentClientError(
+        "INVALID_JSON_RESPONSE",
+        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
+        { status: resp.status, retryable: false, cause: err }
+      );
+    }
+  }
+  throw new AgentClientError(
+    "INVALID_RESPONSE_ADAPTER",
+    "响应对象缺少可读载荷方法（text/json/bytes/blob）",
+    { status: resp.status, retryable: false }
+  );
+}
+
+/**
+ * 从框架无关响应对象读取二进制归档 `Blob`（优先 `blob()`，回退 `bytes()` / `text()`）。
+ */
+async function readResponseBlob(resp: Response | EvolveAdminRawResponse): Promise<Blob> {
+  if (typeof resp.blob === "function") {
+    return resp.blob();
+  }
+  const contentType = readHeader(resp.headers, "content-type") ?? "application/octet-stream";
+  if (typeof resp.bytes === "function") {
+    const bytes = await resp.bytes();
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    return new Blob([copy], { type: contentType });
+  }
+  if (typeof resp.text === "function") {
+    const text = await resp.text();
+    return new Blob([text], { type: contentType });
+  }
+  throw new AgentClientError(
+    "INVALID_RESPONSE_ADAPTER",
+    "响应对象缺少二进制读取方法（blob/bytes/text）",
+    { status: resp.status, retryable: false }
+  );
+}
+
+/**
  * 轻量独立的 Checkpoint 管理与 Harness² 演进可观测客户端：
  * 仅依赖最小 `EvolveAdminTransport` 适配器（零 SSE / Session / SeqStore 依赖），
  * 方便已有自有 Axios 单例与 401 刷新队列的企业宿主一行接入。
  */
 export class CheckpointAdminClient {
   private readonly transport: EvolveAdminTransport;
-  private readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
+  private readonly unwrapResponse?: (
+    raw: unknown,
+    response: Response | EvolveAdminRawResponse
+  ) => unknown;
   private readonly endpoints: CheckpointAdminEndpoints;
 
   constructor(options: CheckpointAdminClientOptions) {
@@ -235,10 +384,12 @@ export class CheckpointAdminClient {
     this.endpoints = buildDefaultAdminEndpoints(options.endpoints);
   }
 
-  private async ensureOk(resp: Response): Promise<Response> {
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(text, resp.status, resp.headers.get("x-error-code"));
+  private async ensureOk(
+    resp: Response | EvolveAdminRawResponse
+  ): Promise<Response | EvolveAdminRawResponse> {
+    if (!isResponseOk(resp)) {
+      const text = await readErrorBodyText(resp);
+      const parsed = parseEnvelopeError(text, resp.status, readHeader(resp.headers, "x-error-code"));
       throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
         status: resp.status,
         retryable: parsed.retryable
@@ -252,24 +403,11 @@ export class CheckpointAdminClient {
       return this.transport.requestJson<T>(path, init);
     }
     const resp = await this.ensureOk(await this.transport.requestRaw(path, init));
-    if (resp.status === 204 || resp.status === 205) {
+    const parsed = await readParsedJson(resp);
+    if (parsed.empty) {
       return undefined as T;
     }
-    const text = await resp.text();
-    if (text.trim() === "") {
-      return undefined as T;
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch (err) {
-      throw new AgentClientError(
-        "INVALID_JSON_RESPONSE",
-        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
-        { status: resp.status, retryable: false, cause: err }
-      );
-    }
-    return this.unwrapResponse(raw, resp) as T;
+    return this.unwrapResponse(parsed.value, resp) as T;
   }
 
   private async readPageJson<T>(
@@ -277,26 +415,13 @@ export class CheckpointAdminClient {
     init: RequestInit = {}
   ): Promise<CheckpointPageResult<T>> {
     const resp = await this.ensureOk(await this.transport.requestRaw(path, init));
-    const totalCount = parseTotalCountHeader(resp.headers.get("x-total-count"));
-    const hasMore = parseHasMoreHeader(resp.headers.get("x-has-more"));
-    if (resp.status === 204 || resp.status === 205) {
+    const totalCount = parseTotalCountHeader(readHeader(resp.headers, "x-total-count"));
+    const hasMore = parseHasMoreHeader(readHeader(resp.headers, "x-has-more"));
+    const parsed = await readParsedJson(resp);
+    if (parsed.empty) {
       return { items: [], totalCount, hasMore };
     }
-    const text = await resp.text();
-    if (text.trim() === "") {
-      return { items: [], totalCount, hasMore };
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch (err) {
-      throw new AgentClientError(
-        "INVALID_JSON_RESPONSE",
-        `响应体 JSON 解析失败: ${err instanceof Error ? err.message : String(err)}`,
-        { status: resp.status, retryable: false, cause: err }
-      );
-    }
-    const unwrapped = this.unwrapResponse ? this.unwrapResponse(raw, resp) : raw;
+    const unwrapped = this.unwrapResponse ? this.unwrapResponse(parsed.value, resp) : parsed.value;
     if (!Array.isArray(unwrapped)) {
       throw new AgentClientError("INVALID_PAGE_RESPONSE", "分页列表响应体必须为数组", {
         status: resp.status,
@@ -390,10 +515,12 @@ export class CheckpointAdminClient {
         }
       )
     );
-    const filename = parseContentDispositionFilename(resp.headers.get("content-disposition"));
-    const rawSha = resp.headers.get("x-checkpoint-sha256")?.trim() ?? "";
+    const filename = parseContentDispositionFilename(
+      readHeader(resp.headers, "content-disposition")
+    );
+    const rawSha = readHeader(resp.headers, "x-checkpoint-sha256")?.trim() ?? "";
     const sha256 = rawSha.length > 0 ? rawSha : null;
-    const blob = await resp.blob();
+    const blob = await readResponseBlob(resp);
     return { blob, filename, sha256 };
   }
 

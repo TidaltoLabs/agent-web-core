@@ -274,7 +274,18 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     this.now = options.now ?? Date.now;
     this.throttleMs = Math.max(0, options.writeThrottleMs ?? DEFAULT_WRITE_THROTTLE_MS);
     this.fallback = new MemorySeqCheckpointStore({ maxEntries: this.maxEntries, ttlMs: this.ttlMs, now: this.now });
-    this.storage = storage !== undefined ? storage : ((globalThis as { sessionStorage?: StorageLike }).sessionStorage ?? null);
+    if (storage !== undefined) {
+      this.storage = storage;
+    } else {
+      let resolvedStorage: StorageLike | null = null;
+      try {
+        resolvedStorage =
+          (globalThis as { sessionStorage?: StorageLike | null }).sessionStorage ?? null;
+      } catch {
+        resolvedStorage = null;
+      }
+      this.storage = resolvedStorage;
+    }
   }
 
   private clearTimer(): void {

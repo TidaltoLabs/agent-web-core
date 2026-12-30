@@ -121,7 +121,7 @@ export function toNullableFiniteScore(raw: unknown): number | null {
   return null;
 }
 
-function readDual(
+export function readDual(
   src: Readonly<Record<string, unknown>>,
   camelKey: string,
   snakeKey: string,
@@ -136,11 +136,11 @@ function readDual(
   return undefined;
 }
 
-function toNullableString(raw: unknown): string | null {
+export function toNullableString(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
 }
 
-function toNullableBoolean(raw: unknown): boolean | null {
+export function toNullableBoolean(raw: unknown): boolean | null {
   return typeof raw === "boolean" ? raw : null;
 }
 
@@ -152,7 +152,7 @@ function toNonNegativeCounter(raw: unknown): number {
 /**
  * 归一化可选非负整数计数（布尔值、负数、`NaN`、`Infinity` 与非法字符串一律返回 `null`）。
  */
-function toNullableNonNegativeInt(raw: unknown): number | null {
+export function toNullableNonNegativeInt(raw: unknown): number | null {
   const num = toNullableFiniteScore(raw);
   return num !== null && num >= 0 ? Math.round(num) : null;
 }
@@ -492,4 +492,65 @@ export function detectOverfitSuspected(
   }
 
   return false;
+}
+
+/** 默认过拟合判定差距阈值：`diagScore - holdoutScore >= 0.15`。 */
+export const DEFAULT_OVERFIT_GAP_THRESHOLD = 0.15;
+
+/**
+ * 单个演进运行点的过拟合风险告警明细。
+ */
+export interface OverfitWarningItem {
+  readonly index: number;
+  readonly label: string;
+  readonly evolveRunId: string;
+  readonly diagScore: number;
+  readonly holdoutScore: number;
+  readonly gap: number;
+  readonly reason: string;
+}
+
+/**
+ * 提取 `checkpointSha` / `contentSha256` 短指纹（默认 8 位，最少 4 位；缺失或空值返回 `"unknown"`）。
+ */
+export function formatShortSha(sha: string | null | undefined, length = 8): string {
+  if (typeof sha !== "string") {
+    return "unknown";
+  }
+  const cleaned = sha.trim().replace(/^sha256:/i, "");
+  if (!cleaned) {
+    return "unknown";
+  }
+  const normalizedLen = Number.isFinite(length) ? Math.floor(length) : 8;
+  return cleaned.slice(0, Math.max(4, normalizedLen));
+}
+
+/**
+ * 检测三线收敛序列中的逐点过拟合警示明细：
+ * 仅在 `diagScore` 与 `holdoutScore` 均为非 `null` 已评值且 `diagScore - holdoutScore >= threshold` 时产出告警。
+ */
+export function detectOverfitWarnings(
+  input: CheckpointSeriesState | readonly CheckpointConvergencePoint[],
+  threshold = DEFAULT_OVERFIT_GAP_THRESHOLD
+): OverfitWarningItem[] {
+  const points = Array.isArray(input) ? input : (input as CheckpointSeriesState).points;
+  const warnings: OverfitWarningItem[] = [];
+  for (const pt of points) {
+    if (pt.diagScore === null || pt.holdoutScore === null) {
+      continue;
+    }
+    const gap = pt.diagScore - pt.holdoutScore;
+    if (gap >= threshold) {
+      warnings.push({
+        index: pt.index,
+        label: pt.label,
+        evolveRunId: pt.evolveRunId,
+        diagScore: pt.diagScore,
+        holdoutScore: pt.holdoutScore,
+        gap,
+        reason: `诊断集 (${pt.diagScore.toFixed(3)}) 高出留出集 (${pt.holdoutScore.toFixed(3)}) 达 +${gap.toFixed(3)}，疑似过拟合`
+      });
+    }
+  }
+  return warnings;
 }

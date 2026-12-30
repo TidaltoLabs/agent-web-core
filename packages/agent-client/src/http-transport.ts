@@ -107,7 +107,12 @@ export class AgentHttpTransport {
   }
 
   private resolveFetch(): typeof fetch {
-    return this.customFetch ?? globalThis.fetch;
+    if (this.customFetch) {
+      return this.customFetch;
+    }
+    return typeof globalThis.fetch === "function"
+      ? globalThis.fetch.bind(globalThis)
+      : globalThis.fetch;
   }
 
   buildUrl(pathname: string): string {

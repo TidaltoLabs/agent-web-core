@@ -224,7 +224,7 @@ export function mergeHeadersCaseInsensitive(
     if (!src) {
       continue;
     }
-    if (src instanceof Headers) {
+    if (typeof Headers !== "undefined" && src instanceof Headers) {
       src.forEach((value, key) => put(key, value));
     } else if (Array.isArray(src)) {
       for (const [key, value] of src) {
@@ -249,15 +249,23 @@ export function appendQuery(
   if (!params) {
     return pathname;
   }
-  const search = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && v !== "") {
+  const entries = Object.entries(params).filter(
+    ([, v]) => v !== undefined && v !== null && v !== ""
+  );
+  if (entries.length === 0) {
+    return pathname;
+  }
+  let qs: string;
+  if (typeof URLSearchParams !== "undefined") {
+    const search = new URLSearchParams();
+    for (const [k, v] of entries) {
       search.set(k, String(v));
     }
-  }
-  const qs = search.toString();
-  if (!qs) {
-    return pathname;
+    qs = search.toString();
+  } else {
+    qs = entries
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+      .join("&");
   }
   return pathname.includes("?") ? `${pathname}&${qs}` : `${pathname}?${qs}`;
 }

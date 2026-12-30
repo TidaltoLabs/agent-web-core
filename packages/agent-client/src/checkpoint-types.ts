@@ -499,10 +499,33 @@ export interface CancelEvolveRunResponse {
 }
 
 /**
+ * 响应头只读映射（兼容原生 `Headers`、普通字符串字典以及自定义 `{ get(name) }` 对象）。
+ */
+export type EvolveAdminHeadersLike =
+  | Headers
+  | Readonly<Record<string, string | null | undefined>>
+  | { readonly get: (name: string) => string | null | undefined };
+
+/**
+ * 框架无关的原始 HTTP 响应对象（同时 100% 兼容原生 WHATWG `Response` 与 Axios/小程序等适配对象）。
+ * 省略 `ok` 时按 HTTP 状态码 `200 <= status < 300` 自动推导。
+ */
+export interface EvolveAdminRawResponse {
+  readonly ok?: boolean;
+  readonly status: number;
+  readonly headers: EvolveAdminHeadersLike;
+  readonly text?: () => Promise<string>;
+  readonly json?: () => Promise<unknown>;
+  readonly bytes?: () => Promise<Uint8Array>;
+  readonly blob?: () => Promise<Blob>;
+}
+
+/**
  * 演进管理独立客户端最小传输适配器契约：
  * 便于已有自有 Axios/Fetch 单例与 401 刷新队列的企业宿主零 SSE 依赖一行接入。
+ * `requestRaw` 同时兼容原生 WHATWG `Response` 与轻量 `EvolveAdminRawResponse`。
  */
 export interface EvolveAdminTransport {
   requestJson<T>(path: string, init?: RequestInit): Promise<T>;
-  requestRaw(path: string, init?: RequestInit): Promise<Response>;
+  requestRaw(path: string, init?: RequestInit): Promise<Response | EvolveAdminRawResponse>;
 }
