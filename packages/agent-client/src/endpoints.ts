@@ -202,17 +202,42 @@ export const DEFAULT_ENDPOINTS: AgentClientEndpoints = {
   evolveRunCancel: (evolveRunId) => `/evolve/runs/${encodeURIComponent(evolveRunId)}/cancel`
 };
 
+const FORBIDDEN_HEADER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isHeadersLike(
+  src: object
+): src is {
+  get: (name: string) => string | null;
+  forEach: (callback: (value: string, key: string) => void) => void;
+} {
+  if (typeof Headers !== "undefined" && src instanceof Headers) {
+    return true;
+  }
+  if (src instanceof Map) {
+    return false;
+  }
+  return (
+    typeof (src as { get?: unknown }).get === "function" &&
+    typeof (src as { forEach?: unknown }).forEach === "function"
+  );
+}
+
 /**
- * 按小写键名进行 O(n) 大小写不敏感合并，并保留最后一次写入的原始键名大小写。
- * 注意：对于二维数组中的同名多值键采用后写覆盖语义（非 Fetch 的逗号拼接）。
+ * 按小写键名进行 O(n) 大小写不敏感合并，并保留最后一次写入的原始键名大小写：
+ * - 自动拦截 `__proto__`/`constructor`/`prototype` 并跳过 `undefined` 值，防止原型污染；
+ * - 通过鸭子类型识别 `Headers` 以兼容跨 realm 实例；
+ * - 同一二维数组内的同名多值头按 `", "` 逗号拼接对齐原生 `Headers`，不同 source 之间仍为后者覆盖前者。
  */
 export function mergeHeadersCaseInsensitive(
   ...sources: Array<HeadersInit | undefined>
 ): Record<string, string> {
   const out: Record<string, string> = {};
   const lowerToKey = new Map<string, string>();
-  const put = (key: string, value: string): void => {
+  const put = (key: string, value: string | undefined): void => {
     const lower = key.toLowerCase();
+    if (FORBIDDEN_HEADER_KEYS.has(lower) || value === undefined) {
+      return;
+    }
     const prevKey = lowerToKey.get(lower);
     if (prevKey !== undefined && prevKey !== key) {
       delete out[prevKey];
@@ -220,15 +245,48 @@ export function mergeHeadersCaseInsensitive(
     lowerToKey.set(lower, key);
     out[key] = value;
   };
+  const append = (key: string, value: string | undefined): void => {
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_HEADER_KEYS.has(lower) || value === undefined) {
+      return;
+    }
+    const prevKey = lowerToKey.get(lower);
+    if (prevKey !== undefined) {
+      const merged = `${out[prevKey]}, ${value}`;
+      if (prevKey !== key) {
+        delete out[prevKey];
+      }
+      lowerToKey.set(lower, key);
+      out[key] = merged;
+      return;
+    }
+    put(key, value);
+  };
   for (const src of sources) {
-    if (!src) {
+    if (!src || typeof src !== "object") {
       continue;
     }
-    if (typeof Headers !== "undefined" && src instanceof Headers) {
+    if (isHeadersLike(src)) {
       src.forEach((value, key) => put(key, value));
     } else if (Array.isArray(src)) {
-      for (const [key, value] of src) {
-        put(key, value);
+      const seenInSource = new Set<string>();
+      for (const pair of src) {
+        if (!Array.isArray(pair) || pair.length < 2) {
+          continue;
+        }
+        const [key, value] = pair;
+        if (typeof key !== "string") {
+          continue;
+        }
+        const lower = key.toLowerCase();
+        if (seenInSource.has(lower)) {
+          append(key, value);
+        } else {
+          if (value !== undefined) {
+            seenInSource.add(lower);
+          }
+          put(key, value);
+        }
       }
     } else {
       for (const [key, value] of Object.entries(src)) {
@@ -239,33 +297,48 @@ export function mergeHeadersCaseInsensitive(
   return out;
 }
 
+function encodeQueryRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
 /**
- * 将普通参数对象拼接为 URL 查询字符串（自动忽略 `undefined`/`null`/空串）。
+ * 将普通参数对象拼接为 URL 查询字符串：
+ * - 自动忽略 `undefined` / `null` / 空串 / 空数组；
+ * - 数组参数按重复键展开；
+ * - 先剥离并在末尾还原 `#fragment`；
+ * - 有/无 `URLSearchParams` 统一采用一致的 RFC 3986 编码格式。
  */
 export function appendQuery(
   pathname: string,
-  params?: Readonly<{ [K in string]?: string | number | undefined | null }> | object
+  params?: Readonly<{ [K in string]?: string | number | boolean | readonly unknown[] | undefined | null }> | object
 ): string {
   if (!params) {
     return pathname;
   }
-  const entries = Object.entries(params).filter(
-    ([, v]) => v !== undefined && v !== null && v !== ""
-  );
-  if (entries.length === 0) {
+  const pairs: Array<[string, string]> = [];
+  for (const [key, rawValue] of Object.entries(params)) {
+    if (rawValue === undefined || rawValue === null || rawValue === "") {
+      continue;
+    }
+    if (Array.isArray(rawValue)) {
+      for (const item of rawValue) {
+        if (item !== undefined && item !== null && item !== "") {
+          pairs.push([key, String(item)]);
+        }
+      }
+      continue;
+    }
+    pairs.push([key, String(rawValue)]);
+  }
+  if (pairs.length === 0) {
     return pathname;
   }
-  let qs: string;
-  if (typeof URLSearchParams !== "undefined") {
-    const search = new URLSearchParams();
-    for (const [k, v] of entries) {
-      search.set(k, String(v));
-    }
-    qs = search.toString();
-  } else {
-    qs = entries
-      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
-      .join("&");
-  }
-  return pathname.includes("?") ? `${pathname}&${qs}` : `${pathname}?${qs}`;
+  const qs = pairs.map(([k, v]) => `${encodeQueryRfc3986(k)}=${encodeQueryRfc3986(v)}`).join("&");
+  const hashIndex = pathname.indexOf("#");
+  const base = hashIndex === -1 ? pathname : pathname.slice(0, hashIndex);
+  const fragment = hashIndex === -1 ? "" : pathname.slice(hashIndex);
+  const joined = base.includes("?") ? `${base}&${qs}` : `${base}?${qs}`;
+  return `${joined}${fragment}`;
 }

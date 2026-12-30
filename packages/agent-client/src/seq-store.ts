@@ -260,6 +260,9 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
   private readonly pending = new Map<string, PersistedEntry>();
   /** 仅记录因配额不足尚未成功写入 storage 的 runId，避免 storage 正常时误从 fallback 复活被他端删除的幽灵记录 */
   private readonly unpersistedIds = new Set<string>();
+  /** 记录因配额不足尚未落盘的删除 tombstone，防止 clearRunCheckpoint / clearConversationRun 失败后读取旧值复活 */
+  private readonly pendingDeletedRuns = new Map<string, { deletedAt: number; version: number }>();
+  private readonly pendingDeletedConvs = new Map<string, { deletedAt: number; version: number }>();
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -300,6 +303,8 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     this.clearTimer();
     this.pending.clear();
     this.unpersistedIds.clear();
+    this.pendingDeletedRuns.clear();
+    this.pendingDeletedConvs.clear();
   }
 
   private dropRunMeta(runId: string): void {
@@ -354,8 +359,17 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     const convTombstoneVersions = convPair.ver;
     const byRun = new Map<string, PersistedEntry>();
 
+    const effectiveDelRuns = new Set<string>(delRuns);
+    for (const rid of this.pendingDeletedRuns.keys()) {
+      effectiveDelRuns.add(rid);
+    }
+    const effectiveDelConvs = new Set<string>(delConvs);
+    for (const cid of this.pendingDeletedConvs.keys()) {
+      effectiveDelConvs.add(cid);
+    }
+
     for (const e of remote.entries) {
-      if (delRuns.has(e.runId) || (e.conversationUid && delConvs.has(e.conversationUid))) {
+      if (effectiveDelRuns.has(e.runId) || (e.conversationUid && effectiveDelConvs.has(e.conversationUid))) {
         tombstones[e.runId] = nowMs;
         tombstoneVersions[e.runId] = nextVer;
         continue;
@@ -363,11 +377,11 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
       if (isExpired(e.savedAt, e.updatedAt, nowMs, this.ttlMs)) { this.dropRunMeta(e.runId); continue; }
       byRun.set(e.runId, e);
     }
-    for (const rid of delRuns) {
+    for (const rid of effectiveDelRuns) {
       tombstones[rid] = nowMs;
       tombstoneVersions[rid] = nextVer;
     }
-    for (const cid of delConvs) {
+    for (const cid of effectiveDelConvs) {
       convTombstones[cid] = nowMs;
       convTombstoneVersions[cid] = nextVer;
     }
@@ -432,11 +446,22 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         ...(Object.keys(cleanConvPair.ver).length > 0 ? { convTombstoneVersions: cleanConvPair.ver } : {})
       });
 
+    const recordPendingDeletes = (): void => {
+      for (const rid of effectiveDelRuns) {
+        this.pendingDeletedRuns.set(rid, { deletedAt: nowMs, version: nextVer });
+      }
+      for (const cid of effectiveDelConvs) {
+        this.pendingDeletedConvs.set(cid, { deletedAt: nowMs, version: nextVer });
+      }
+    };
+
     while (true) {
       try {
         this.storage.setItem(this.stateKey, buildPayload(list));
         this.localVer = nextVer;
         for (const u of appliedUpserts) this.unpersistedIds.delete(u.runId);
+        for (const rid of effectiveDelRuns) this.pendingDeletedRuns.delete(rid);
+        for (const cid of effectiveDelConvs) this.pendingDeletedConvs.delete(cid);
         return;
       } catch (err) {
         if (!isQuotaError(err)) { this.disableStorage(); return; }
@@ -444,12 +469,20 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
         if (victim === -1) {
           // protectedIds 自身超配额：记录为未落盘内存镜像，且仍尽量提交删除操作避免连带丢弃
           for (const u of appliedUpserts) this.unpersistedIds.add(u.runId);
-          if (delRuns.size > 0 || delConvs.size > 0) {
+          if (effectiveDelRuns.size > 0 || effectiveDelConvs.size > 0) {
             try {
               this.storage.setItem(this.stateKey, buildPayload(baseEntries));
               this.localVer = nextVer;
+              for (const rid of effectiveDelRuns) this.pendingDeletedRuns.delete(rid);
+              for (const cid of effectiveDelConvs) this.pendingDeletedConvs.delete(cid);
             } catch (delErr) {
-              if (!isQuotaError(delErr)) this.disableStorage();
+              if (!isQuotaError(delErr)) {
+                this.disableStorage();
+              } else {
+                // 删除自身也遭遇配额失败时，保留内存 tombstone 防止后续读取复活旧值
+                recordPendingDeletes();
+                this.localVer = Math.max(this.localVer, nextVer);
+              }
             }
           }
           return;
@@ -480,6 +513,20 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
     );
   }
 
+  private isPendingLocallyDeleted(entry: PersistedEntry): boolean {
+    const runDel = this.pendingDeletedRuns.get(entry.runId);
+    if (runDel && isEntryTombstoned(entry, runDel.deletedAt, runDel.version)) {
+      return true;
+    }
+    if (entry.conversationUid) {
+      const convDel = this.pendingDeletedConvs.get(entry.conversationUid);
+      if (convDel && isEntryTombstoned(entry, convDel.deletedAt, convDel.version)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   getRunCheckpoint(runId: string): RunCheckpoint | null {
     const mem = this.pending.get(runId);
     if (!this.storage || this.unavailable) {
@@ -495,13 +542,18 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
       }
       return this.resolveEntry(mem, null);
     }
-    const remote = snap.entries.find((e) => e.runId === runId);
+    const remoteRaw = snap.entries.find((e) => e.runId === runId);
+    const remote = remoteRaw && !this.isPendingLocallyDeleted(remoteRaw) ? remoteRaw : undefined;
     const allowFallback = this.unpersistedIds.has(runId) ? this.fallback.getRunCheckpoint(runId) : null;
     return this.resolveEntry(remote, allowFallback);
   }
 
   saveRunCheckpoint(checkpoint: RunCheckpoint): void {
     const savedAt = this.now();
+    this.pendingDeletedRuns.delete(checkpoint.runId);
+    if (checkpoint.conversationUid) {
+      this.pendingDeletedConvs.delete(checkpoint.conversationUid);
+    }
     // 同会话覆盖新 runId 时同步清理旧 pending，防止 getConversationRun 命中先插入的旧 run
     if (checkpoint.conversationUid) {
       for (const [id, p] of Array.from(this.pending.entries())) {
@@ -565,7 +617,7 @@ export class SessionStorageSeqStore implements SeqCheckpointStore {
       }
     }
     const best = snap.entries
-      .filter((e) => e.conversationUid === conversationUid)
+      .filter((e) => e.conversationUid === conversationUid && !this.isPendingLocallyDeleted(e))
       .sort((a, b) => b.version - a.version || b.savedAt - a.savedAt)[0];
     const mem = this.fallback.getConversationRun(conversationUid);
     const allowFallback = mem && this.unpersistedIds.has(mem.runId) ? mem : null;

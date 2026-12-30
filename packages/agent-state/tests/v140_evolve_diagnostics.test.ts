@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_OVERFIT_GAP_THRESHOLD,
+  detectOverfitSuspected,
   detectOverfitWarnings,
   flattenThreeSetDiagnostics,
   formatShortSha,
+  normalizeCheckpointConvergencePoint,
   normalizeCheckpointSeriesState,
   parseEvalReportDiagnostics,
   parseEvolveReplayStats,
   parseEvolveRunDiagnostics,
-  parseEvolveTokenBreakdown
+  parseEvolveTokenBreakdown,
+  toNullableFiniteScore
 } from "../src/index.js";
 
 describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
@@ -40,20 +43,44 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
       }
     });
 
-    it("准确还原 0、十进制数字串并兼容 camelCase/snake_case 双风格与优先级", () => {
+    it("准确还原 0 与严格非负整数字符串，拒绝小数/进制串/科学计数法，并兼容 camelCase/snake_case 优先级", () => {
+      // 语义收紧（P1-2）：严格整数计数器不再把 "42.6" 四舍五入为 43，亦拒绝 0.4 被静默归 0
       expect(
         parseEvolveTokenBreakdown({
           promptTokens: 0,
-          completionTokens: "42.6",
+          completionTokens: "42",
           cached_tokens: 15,
           reasoning_tokens: "0"
         })
       ).toEqual({
         promptTokens: 0,
-        completionTokens: 43,
+        completionTokens: 42,
         cachedTokens: 15,
         reasoningTokens: 0
       });
+
+      expect(
+        parseEvolveTokenBreakdown({
+          promptTokens: 0.4,
+          completionTokens: "0x10",
+          cachedTokens: "1e2",
+          reasoningTokens: "42.6"
+        })
+      ).toEqual({
+        promptTokens: null,
+        completionTokens: null,
+        cachedTokens: null,
+        reasoningTokens: null
+      });
+
+      // toNullableFiniteScore 仅接受严格十进制字符串，拒绝进制串/科学计数法/夹杂字符
+      expect(toNullableFiniteScore("0x10")).toBeNull();
+      expect(toNullableFiniteScore("0b10")).toBeNull();
+      expect(toNullableFiniteScore("0o10")).toBeNull();
+      expect(toNullableFiniteScore("1e2")).toBeNull();
+      expect(toNullableFiniteScore("12px")).toBeNull();
+      expect(toNullableFiniteScore(" 0.8500 ")).toBe(0.85);
+      expect(Object.is(toNullableFiniteScore("-0"), 0)).toBe(true);
 
       // 显式 camelCase null/0 优先于 snake_case
       expect(
@@ -108,6 +135,7 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
         reasoningTokens: 80
       });
 
+      // 语义收紧（P2-2）：顶层显式 null 不再穿透回落嵌套 tokenBreakdown / evalSummary.token_breakdown
       expect(
         parseEvolveTokenBreakdown({
           promptTokens: 0,
@@ -124,7 +152,56 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
         promptTokens: 0,
         completionTokens: null,
         cachedTokens: 30,
-        reasoningTokens: 70
+        reasoningTokens: null
+      });
+
+      expect(
+        parseEvolveTokenBreakdown({
+          reasoningTokens: null,
+          reasoning_tokens: 99,
+          evalSummary: {
+            token_breakdown: {
+              reasoning_tokens: 50
+            }
+          }
+        }).reasoningTokens
+      ).toBeNull();
+
+      expect(
+        parseEvolveTokenBreakdown({
+          reasoning_tokens: null,
+          evalSummary: {
+            token_breakdown: {
+              reasoning_tokens: 50
+            }
+          }
+        }).reasoningTokens
+      ).toBeNull();
+
+      expect(
+        normalizeCheckpointConvergencePoint(
+          {
+            evolveRunId: { bad: true },
+            promptChars: -10,
+            diagScore: -0.5,
+            regressionScore: -2,
+            holdoutScore: -1,
+            reasoningTokens: null,
+            evalSummary: {
+              token_breakdown: {
+                reasoning_tokens: 50
+              }
+            }
+          },
+          0
+        )
+      ).toMatchObject({
+        evolveRunId: "",
+        promptChars: null,
+        diagScore: null,
+        regressionScore: null,
+        holdoutScore: null,
+        reasoningTokens: null
       });
     });
   });
@@ -256,6 +333,48 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
       expect(onlyCandidate.candidateSource).toBe("candidate");
       expect(onlyCandidate.diagScore).toBe(0.6);
       expect(onlyCandidate.replayStats?.hits).toBe(5);
+
+      // P2-2：空对象 bestCandidate / best_candidate 零有效字段时继续回落
+      const emptyBest = parseEvalReportDiagnostics({
+        bestCandidate: {},
+        best_candidate: { extra_unknown: 1 },
+        candidate: { diag: { passRate: 0.62 } }
+      });
+      expect(emptyBest.candidateSource).toBe("candidate");
+      expect(emptyBest.diagScore).toBe(0.62);
+
+      // P1-1：顶层负分一律拒绝（返回 null）
+      const negScores = parseEvalReportDiagnostics({
+        diagScore: -0.5,
+        holdoutScore: -1,
+        regressionScore: -2
+      });
+      expect(negScores.diagScore).toBeNull();
+      expect(negScores.holdoutScore).toBeNull();
+      expect(negScores.regressionScore).toBeNull();
+    });
+
+    it("parseFailureBreakdown 使用 null 原型防遮蔽并累加 trim 撞键计数（P1-3）", () => {
+      const parsed = parseEvalReportDiagnostics({
+        diag: {
+          failure_breakdown: {
+            timeout: 2,
+            " timeout ": 3,
+            constructor: 1,
+            prototype: 2,
+            toString: 4,
+            valueOf: 6,
+            hasOwnProperty: 5,
+            "__proto__": 9
+          }
+        }
+      });
+      const fb = parsed.diag?.failureBreakdown ?? {};
+      expect(Object.getPrototypeOf(fb)).toBeNull();
+      expect(Object.entries(fb)).toEqual([["timeout", 5]]);
+      expect(fb.toString).toBeUndefined();
+      expect(fb.constructor).toBeUndefined();
+      expect(fb.hasOwnProperty).toBeUndefined();
     });
 
     it("统一解析 baseline、outcomes、failureBreakdown、sampleNotes 与回退容错", () => {
@@ -517,6 +636,32 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
 
       const customWarnings = detectOverfitWarnings(series.points, 0.05);
       expect(customWarnings.map((w) => w.evolveRunId)).toEqual(["r2", "r3"]);
+    });
+
+    it("P1-1 PoC：IEEE 754 边界 0.95-0.80 / 0.70-0.55 准确命中 >= 0.15，且负分与非法阈值不误报", () => {
+      expect(parseEvolveRunDiagnostics({ evolveRunId: "p1", diagScore: 0.95, holdoutScore: 0.8 }).overfitSuspected).toBe(true);
+      expect(parseEvolveRunDiagnostics({ evolveRunId: "p2", diagScore: 0.7, holdoutScore: 0.55 }).overfitSuspected).toBe(true);
+      expect(parseEvolveRunDiagnostics({ evolveRunId: "neg", diagScore: 0.1, holdoutScore: -0.5 }).overfitSuspected).toBeNull();
+
+      const ieeeSeries = normalizeCheckpointSeriesState([
+        { evolveRunId: "i1", diagScore: 0.95, holdoutScore: 0.8 },
+        { evolveRunId: "i2", diagScore: 0.7, holdoutScore: 0.55 },
+        { evolveRunId: "ok", diagScore: 0.84, holdoutScore: 0.7 }
+      ]);
+      expect(detectOverfitWarnings(ieeeSeries).map((w) => w.evolveRunId)).toEqual(["i1", "i2"]);
+      expect(detectOverfitSuspected([ieeeSeries.points[0]!])).toBe(true);
+      expect(detectOverfitSuspected([ieeeSeries.points[1]!])).toBe(true);
+      expect(detectOverfitSuspected([ieeeSeries.points[2]!])).toBe(false);
+
+      // 非法负阈值 / NaN / Infinity 均不得误报负 gap
+      const safePoint = normalizeCheckpointConvergencePoint(
+        { evolveRunId: "safe", diagScore: 0.5, holdoutScore: 0.9 },
+        0
+      );
+      expect(detectOverfitWarnings([safePoint], -1)).toEqual([]);
+      expect(detectOverfitWarnings([safePoint], Number.NaN)).toEqual([]);
+      expect(detectOverfitWarnings([safePoint], Number.POSITIVE_INFINITY)).toEqual([]);
+      expect(detectOverfitSuspected([safePoint], { maxDiagHoldoutGap: -1 })).toBe(false);
     });
   });
 });

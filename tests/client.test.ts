@@ -517,7 +517,8 @@ describe("AgentClient 与 SSE 增量读取/断点续流", () => {
       }
     );
     const tupRaw = calls[2]!.rawHeaders as Record<string, string>;
-    expect(tupRaw["x-trace-id"]).toBe("t2");
+    // P1-4 语义对齐原生 Headers：同一二维数组内同名多值头按 ", " 逗号拼接并保留末次键名大小写
+    expect(tupRaw["x-trace-id"]).toBe("t1, t2");
     expect(tupRaw["X-Trace-Id"]).toBeUndefined();
     expect(tupRaw.Authorization).toBe("Bearer tup-token");
   });

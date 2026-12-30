@@ -101,24 +101,67 @@ export interface NormalizeCheckpointSeriesOptions {
   readonly sortByTime?: boolean;
 }
 
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const STRICT_NON_NEGATIVE_INT_RE = /^\d+$/;
+/** 过拟合差距比较的浮点容差（规避如 `0.95 - 0.80 = 0.1499999999999999` 的 IEEE 754 漏报）。 */
+export const OVERFIT_GAP_EPSILON = 1e-9;
+
 /**
  * 严格将候选值转换为有限数字或 `null`：
  * - `null`、`undefined`、空/纯空白字符串、布尔值、`NaN`、`Infinity` 一律返回 `null`（严禁伪造为 `0`）；
- * - 合法数字 `0` 或十进制数字字符串（如 PG `NUMERIC` 序列化的 `"0.8500"` / `"0"`）准确还原为对应数字。
+ * - 字符串仅接受严格十进制数字（拒绝 `0x10`/`0b10`/`0o10`/科学计数法及夹杂字符）；
+ * - 合法数字 `0`（含 `-0` 归一）或十进制数字字符串（如 PG `NUMERIC` 序列化的 `"0.8500"` / `"0"`）准确还原为对应数字。
  */
 export function toNullableFiniteScore(raw: unknown): number | null {
   if (typeof raw === "number") {
-    return Number.isFinite(raw) ? raw : null;
+    if (!Number.isFinite(raw)) {
+      return null;
+    }
+    return raw === 0 ? 0 : raw;
   }
   if (typeof raw === "string") {
     const trimmed = raw.trim();
-    if (trimmed === "") {
+    if (trimmed === "" || !STRICT_DECIMAL_RE.test(trimmed)) {
       return null;
     }
     const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
+    if (!Number.isFinite(parsed)) {
+      return null;
+    }
+    return parsed === 0 ? 0 : parsed;
   }
   return null;
+}
+
+/**
+ * 严格将候选值转换为非负有限数字或 `null`（拒绝负数、进制串与非法值）。
+ */
+export function toNullableNonNegativeFinite(raw: unknown): number | null {
+  const num = toNullableFiniteScore(raw);
+  return num !== null && num >= 0 ? num : null;
+}
+
+/**
+ * 判定过拟合差距是否达到阈值（校验双侧为非负有限数且阈值非负有限，并附带 `1e-9` IEEE 754 容差）。
+ */
+export function isOverfitGapReached(
+  diagScore: number | null,
+  holdoutScore: number | null,
+  threshold: number
+): boolean {
+  if (
+    diagScore === null ||
+    holdoutScore === null ||
+    !Number.isFinite(diagScore) ||
+    !Number.isFinite(holdoutScore) ||
+    diagScore < 0 ||
+    holdoutScore < 0 ||
+    !Number.isFinite(threshold) ||
+    threshold < 0
+  ) {
+    return false;
+  }
+  return diagScore - holdoutScore + OVERFIT_GAP_EPSILON >= threshold;
 }
 
 export function readDual(
@@ -150,24 +193,37 @@ function toNonNegativeCounter(raw: unknown): number {
 }
 
 /**
- * 归一化可选非负整数计数（布尔值、负数、`NaN`、`Infinity` 与非法字符串一律返回 `null`）。
+ * 归一化可选严格非负安全整数计数（拒绝布尔值、负数、小数、进制串、科学计数法、`NaN`、`Infinity` 与超界整数）。
  */
 export function toNullableNonNegativeInt(raw: unknown): number | null {
-  const num = toNullableFiniteScore(raw);
-  return num !== null && num >= 0 ? Math.round(num) : null;
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw < 0) {
+      return null;
+    }
+    return raw === 0 ? 0 : raw;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!STRICT_NON_NEGATIVE_INT_RE.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
 }
 
 /**
  * 读取推理 Token 计数候选值：顶层 `reasoningTokens` / `reasoning_tokens` 优先；
- * 仅当顶层缺失或为 `null`/`undefined` 时，回落读取 `evalSummary.token_breakdown.reasoning_tokens`
- * （按 `acceptSnakeCase` 兼容 `eval_summary`、`tokenBreakdown` 与 `reasoningTokens`）。
+ * 仅当顶层缺失（`undefined`）时回落读取 `evalSummary.token_breakdown.reasoning_tokens`
+ * （显式 `null` 不穿透回落；按 `acceptSnakeCase` 兼容 `eval_summary`、`tokenBreakdown` 与 `reasoningTokens`）。
  */
 function readReasoningTokensCandidate(
   src: Readonly<Record<string, unknown>>,
   acceptSnakeCase: boolean
 ): unknown {
   const topLevel = readDual(src, "reasoningTokens", "reasoning_tokens", acceptSnakeCase);
-  if (topLevel !== undefined && topLevel !== null) {
+  if (topLevel !== undefined) {
     return topLevel;
   }
   const evalSummary = readDual(src, "evalSummary", "eval_summary", acceptSnakeCase);
@@ -238,7 +294,8 @@ export function normalizeCheckpointConvergencePoint(
 ): CheckpointConvergencePoint {
   const acceptSnakeCase = options?.acceptSnakeCase ?? true;
   const src: Readonly<Record<string, unknown>> = isPlainRecord(raw) ? raw : {};
-  const evolveRunId = String(readDual(src, "evolveRunId", "evolve_run_id", acceptSnakeCase) ?? "");
+  const rawRunId = readDual(src, "evolveRunId", "evolve_run_id", acceptSnakeCase);
+  const evolveRunId = typeof rawRunId === "string" && rawRunId.trim().length > 0 ? rawRunId : "";
   const resultCheckpointId = toNullableString(
     readDual(src, "resultCheckpointId", "result_checkpoint_id", acceptSnakeCase)
   );
@@ -253,9 +310,6 @@ export function normalizeCheckpointConvergencePoint(
     readDual(src, "triggerSource", "trigger_source", acceptSnakeCase)
   );
   const label = resultCheckpointId || evolveRunId || `#${index + 1}`;
-  const rawPromptChars = toNullableFiniteScore(
-    readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
-  );
   const reasoningTokens = toNullableNonNegativeInt(
     readReasoningTokensCandidate(src, acceptSnakeCase)
   );
@@ -270,18 +324,22 @@ export function normalizeCheckpointConvergencePoint(
     finishedAt,
     baseCheckpointId,
     resultCheckpointId,
-    diagScore: toNullableFiniteScore(readDual(src, "diagScore", "diag_score", acceptSnakeCase)),
-    regressionScore: toNullableFiniteScore(
+    diagScore: toNullableNonNegativeFinite(
+      readDual(src, "diagScore", "diag_score", acceptSnakeCase)
+    ),
+    regressionScore: toNullableNonNegativeFinite(
       readDual(src, "regressionScore", "regression_score", acceptSnakeCase)
     ),
-    holdoutScore: toNullableFiniteScore(
+    holdoutScore: toNullableNonNegativeFinite(
       readDual(src, "holdoutScore", "holdout_score", acceptSnakeCase)
     ),
-    toolErrorRate: toNullableFiniteScore(
+    toolErrorRate: toNullableNonNegativeFinite(
       readDual(src, "toolErrorRate", "tool_error_rate", acceptSnakeCase)
     ),
-    avgSteps: toNullableFiniteScore(readDual(src, "avgSteps", "avg_steps", acceptSnakeCase)),
-    promptChars: rawPromptChars !== null ? Math.round(rawPromptChars) : null,
+    avgSteps: toNullableNonNegativeFinite(readDual(src, "avgSteps", "avg_steps", acceptSnakeCase)),
+    promptChars: toNullableNonNegativeInt(
+      readDual(src, "promptChars", "prompt_chars", acceptSnakeCase)
+    ),
     tokensUsed: Math.round(
       toNonNegativeCounter(readDual(src, "tokensUsed", "tokens_used", acceptSnakeCase))
     ),
@@ -480,11 +538,11 @@ export function detectOverfitSuspected(
     return true;
   }
 
-  // 条件 3：最新双评点中 Holdout 显著低于诊断集
+  // 条件 3：最新双评点中 Holdout 显著低于诊断集（附带 IEEE 754 容差并校验非负有限阈值）
   for (let i = points.length - 1; i >= 0; i -= 1) {
     const pt = points[i];
     if (pt && pt.diagScore !== null && pt.holdoutScore !== null) {
-      if (pt.diagScore - pt.holdoutScore >= maxDiagHoldoutGap) {
+      if (isOverfitGapReached(pt.diagScore, pt.holdoutScore, maxDiagHoldoutGap)) {
         return true;
       }
       break;
@@ -527,30 +585,35 @@ export function formatShortSha(sha: string | null | undefined, length = 8): stri
 
 /**
  * 检测三线收敛序列中的逐点过拟合警示明细：
- * 仅在 `diagScore` 与 `holdoutScore` 均为非 `null` 已评值且 `diagScore - holdoutScore >= threshold` 时产出告警。
+ * 仅在 `threshold` 为非负有限数、`diagScore` 与 `holdoutScore` 均为非负已评值
+ * 且 `diagScore - holdoutScore + 1e-9 >= threshold` 时产出告警。
  */
 export function detectOverfitWarnings(
   input: CheckpointSeriesState | readonly CheckpointConvergencePoint[],
   threshold = DEFAULT_OVERFIT_GAP_THRESHOLD
 ): OverfitWarningItem[] {
+  if (typeof threshold !== "number" || !Number.isFinite(threshold) || threshold < 0) {
+    return [];
+  }
   const points = Array.isArray(input) ? input : (input as CheckpointSeriesState).points;
   const warnings: OverfitWarningItem[] = [];
   for (const pt of points) {
     if (pt.diagScore === null || pt.holdoutScore === null) {
       continue;
     }
-    const gap = pt.diagScore - pt.holdoutScore;
-    if (gap >= threshold) {
-      warnings.push({
-        index: pt.index,
-        label: pt.label,
-        evolveRunId: pt.evolveRunId,
-        diagScore: pt.diagScore,
-        holdoutScore: pt.holdoutScore,
-        gap,
-        reason: `诊断集 (${pt.diagScore.toFixed(3)}) 高出留出集 (${pt.holdoutScore.toFixed(3)}) 达 +${gap.toFixed(3)}，疑似过拟合`
-      });
+    if (!isOverfitGapReached(pt.diagScore, pt.holdoutScore, threshold)) {
+      continue;
     }
+    const gap = pt.diagScore - pt.holdoutScore;
+    warnings.push({
+      index: pt.index,
+      label: pt.label,
+      evolveRunId: pt.evolveRunId,
+      diagScore: pt.diagScore,
+      holdoutScore: pt.holdoutScore,
+      gap,
+      reason: `诊断集 (${pt.diagScore.toFixed(3)}) 高出留出集 (${pt.holdoutScore.toFixed(3)}) 达 +${gap.toFixed(3)}，疑似过拟合`
+    });
   }
   return warnings;
 }

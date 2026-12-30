@@ -1,8 +1,9 @@
 import {
   DEFAULT_OVERFIT_GAP_THRESHOLD,
+  isOverfitGapReached,
   readDual,
   toNullableBoolean,
-  toNullableFiniteScore,
+  toNullableNonNegativeFinite,
   toNullableNonNegativeInt,
   toNullableString,
   type EvolveRunRecord
@@ -196,11 +197,14 @@ export type ThreeSetDiagnosticRow =
     };
 
 const EVAL_SET_NAMES: readonly EvalSetName[] = ["diag", "regression", "holdout"];
-
-function toNullableNonNegativeFinite(raw: unknown): number | null {
-  const num = toNullableFiniteScore(raw);
-  return num !== null && num >= 0 ? num : null;
-}
+const FORBIDDEN_FAILURE_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "toString",
+  "valueOf",
+  "hasOwnProperty"
+]);
 
 function toNullableStringArray(raw: unknown): readonly string[] | null {
   if (!Array.isArray(raw)) {
@@ -247,7 +251,7 @@ function findTokenBreakdownFallback(
 }
 
 /**
- * 读取单项 Token 计数：顶层（含非法非空值）优先，仅当顶层为 `undefined`/`null` 时回落 `token_breakdown`。
+ * 读取单项 Token 计数：顶层（含显式 `null` 与非法非空值）优先，仅当顶层为 `undefined` 时回落 `token_breakdown`。
  */
 function readTokenField(
   src: Readonly<Record<string, unknown>>,
@@ -257,7 +261,7 @@ function readTokenField(
   acceptSnakeCase: boolean
 ): number | null {
   const topLevel = readDual(src, camelKey, snakeKey, acceptSnakeCase);
-  if (topLevel !== undefined && topLevel !== null) {
+  if (topLevel !== undefined) {
     return toNullableNonNegativeInt(topLevel);
   }
   if (!fallback) {
@@ -348,23 +352,18 @@ export function parseEvolveReplayStats(
 }
 
 function parseFailureBreakdown(raw: unknown): Readonly<Record<string, number>> {
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = Object.create(null) as Record<string, number>;
   if (!isPlainRecord(raw)) {
     return out;
   }
   for (const [key, value] of Object.entries(raw)) {
     const code = key.trim();
-    if (!code || code === "__proto__") {
+    if (!code || FORBIDDEN_FAILURE_KEYS.has(code)) {
       continue;
     }
     const count = toNullableNonNegativeInt(value);
     if (count !== null) {
-      Object.defineProperty(out, code, {
-        value: count,
-        enumerable: true,
-        writable: true,
-        configurable: true
-      });
+      out[code] = (Object.hasOwn(out, code) ? (out[code] ?? 0) : 0) + count;
     }
   }
   return out;
@@ -436,24 +435,59 @@ function parseEvalSnapshot(
   };
 }
 
+const CANDIDATE_CAMEL_KEYS = [
+  "diag",
+  "regression",
+  "holdout",
+  "toolErrorRate",
+  "avgSteps",
+  "costUsd",
+  "replayStats"
+] as const;
+const CANDIDATE_DUAL_KEYS = [
+  ...CANDIDATE_CAMEL_KEYS,
+  "tool_error_rate",
+  "avg_steps",
+  "cost_usd",
+  "replay_stats"
+] as const;
+
+function hasEffectiveCandidateFields(
+  value: unknown,
+  acceptSnakeCase: boolean
+): value is Readonly<Record<string, unknown>> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = acceptSnakeCase ? CANDIDATE_DUAL_KEYS : CANDIDATE_CAMEL_KEYS;
+  return keys.some((key) => Object.hasOwn(value, key) && value[key] !== undefined);
+}
+
 /**
  * 按优先级链解析候选摘要：`bestCandidate` -> `best_candidate` -> `candidate`。
+ * 若前项为空对象 `{}` 或不含任何有效候选字段，则继续向后回落。
  */
 function pickCandidateRaw(
   src: Readonly<Record<string, unknown>>,
   acceptSnakeCase: boolean
 ): { source: EvalCandidateSource; value: Readonly<Record<string, unknown>> | null } {
-  if (Object.hasOwn(src, "bestCandidate") && isPlainRecord(src.bestCandidate)) {
+  if (
+    Object.hasOwn(src, "bestCandidate") &&
+    hasEffectiveCandidateFields(src.bestCandidate, acceptSnakeCase)
+  ) {
     return { source: "bestCandidate", value: src.bestCandidate };
   }
   if (
     acceptSnakeCase &&
     Object.hasOwn(src, "best_candidate") &&
-    isPlainRecord(src.best_candidate)
+    hasEffectiveCandidateFields(src.best_candidate, acceptSnakeCase)
   ) {
     return { source: "best_candidate", value: src.best_candidate };
   }
-  if (Object.hasOwn(src, "candidate") && isPlainRecord(src.candidate)) {
+  if (
+    Object.hasOwn(src, "candidate") &&
+    hasEffectiveCandidateFields(src.candidate, acceptSnakeCase)
+  ) {
     return { source: "candidate", value: src.candidate };
   }
   return { source: null, value: null };
@@ -572,17 +606,17 @@ export function parseEvalReportDiagnostics(
   return {
     diagScore: resolveWithFallback(
       readDual(raw, "diagScore", "diag_score", acceptSnakeCase),
-      toNullableFiniteScore,
+      toNullableNonNegativeFinite,
       diag?.passRate ?? null
     ),
     regressionScore: resolveWithFallback(
       readDual(raw, "regressionScore", "regression_score", acceptSnakeCase),
-      toNullableFiniteScore,
+      toNullableNonNegativeFinite,
       regression?.passRate ?? null
     ),
     holdoutScore: resolveWithFallback(
       readDual(raw, "holdoutScore", "holdout_score", acceptSnakeCase),
-      toNullableFiniteScore,
+      toNullableNonNegativeFinite,
       holdout?.passRate ?? null
     ),
     toolErrorRate: resolveWithFallback(
@@ -693,17 +727,17 @@ export function parseEvolveRunDiagnostics(
 
   const diagScore = resolveWithFallback(
     readDual(src, "diagScore", "diag_score", acceptSnakeCase),
-    toNullableFiniteScore,
+    toNullableNonNegativeFinite,
     evalDiagnostics?.diagScore ?? null
   );
   const regressionScore = resolveWithFallback(
     readDual(src, "regressionScore", "regression_score", acceptSnakeCase),
-    toNullableFiniteScore,
+    toNullableNonNegativeFinite,
     evalDiagnostics?.regressionScore ?? null
   );
   const holdoutScore = resolveWithFallback(
     readDual(src, "holdoutScore", "holdout_score", acceptSnakeCase),
-    toNullableFiniteScore,
+    toNullableNonNegativeFinite,
     evalDiagnostics?.holdoutScore ?? null
   );
 
@@ -715,7 +749,7 @@ export function parseEvolveRunDiagnostics(
   const inferredOverfit =
     explicitOverfit !== null
       ? explicitOverfit
-      : diagScore !== null && holdoutScore !== null && diagScore - holdoutScore >= overfitThreshold
+      : isOverfitGapReached(diagScore, holdoutScore, overfitThreshold)
         ? true
         : null;
 

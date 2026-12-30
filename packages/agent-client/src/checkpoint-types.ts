@@ -499,12 +499,12 @@ export interface CancelEvolveRunResponse {
 }
 
 /**
- * 响应头只读映射（兼容原生 `Headers`、普通字符串字典以及自定义 `{ get(name) }` 对象）。
+ * 响应头只读映射（兼容原生 `Headers`、普通字典及自定义 `{ get(name) }` 对象；数组头值按 `", "` 拼接）。
  */
 export type EvolveAdminHeadersLike =
   | Headers
-  | Readonly<Record<string, string | null | undefined>>
-  | { readonly get: (name: string) => string | null | undefined };
+  | Readonly<Record<string, string | readonly string[] | null | undefined>>
+  | { readonly get: (name: string) => string | readonly string[] | null | undefined };
 
 /**
  * 框架无关的原始 HTTP 响应对象（同时 100% 兼容原生 WHATWG `Response` 与 Axios/小程序等适配对象）。

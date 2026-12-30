@@ -222,7 +222,98 @@ function normalizeInspectionQuery(
 }
 
 /**
+ * 安全解码 UTF-8 字节数组：优先使用 `globalThis.TextDecoder`，
+ * 宿主缺失 `TextDecoder` 时使用纯 JS RFC 3629 解码兜底（含多字节字符、代理对、非法序列替换与可选 BOM 剥离）。
+ */
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+  if (typeof globalThis.TextDecoder === "function") {
+    return new globalThis.TextDecoder("utf-8").decode(bytes);
+  }
+  let i = 0;
+  // 与 TextDecoder("utf-8") 默认 ignoreBOM: false 对齐，剥离首部 UTF-8 BOM
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    i = 3;
+  }
+  let out = "";
+  while (i < bytes.length) {
+    const b0 = bytes[i]!;
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+      i += 1;
+    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 < bytes.length) {
+        const b1 = bytes[i + 1]!;
+        if ((b1 & 0xc0) === 0x80) {
+          out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+          i += 2;
+          continue;
+        }
+      }
+      out += "\uFFFD";
+      i += 1;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 < bytes.length) {
+        const b1 = bytes[i + 1]!;
+        const b2 = bytes[i + 2]!;
+        const validB1 =
+          b0 === 0xe0
+            ? b1 >= 0xa0 && b1 <= 0xbf
+            : b0 === 0xed
+              ? b1 >= 0x80 && b1 <= 0x9f
+              : (b1 & 0xc0) === 0x80;
+        if (validB1 && (b2 & 0xc0) === 0x80) {
+          const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
+          out += String.fromCharCode(cp);
+          i += 3;
+          continue;
+        }
+      }
+      out += "\uFFFD";
+      i += 1;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 < bytes.length) {
+        const b1 = bytes[i + 1]!;
+        const b2 = bytes[i + 2]!;
+        const b3 = bytes[i + 3]!;
+        const validB1 =
+          b0 === 0xf0
+            ? b1 >= 0x90 && b1 <= 0xbf
+            : b0 === 0xf4
+              ? b1 >= 0x80 && b1 <= 0x8f
+              : (b1 & 0xc0) === 0x80;
+        if (validB1 && (b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
+          const cp =
+            ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+          const shifted = cp - 0x10000;
+          out += String.fromCharCode(0xd800 + (shifted >> 10), 0xdc00 + (shifted & 0x3ff));
+          i += 4;
+          continue;
+        }
+      }
+      out += "\uFFFD";
+      i += 1;
+    } else {
+      out += "\uFFFD";
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function normalizeHeaderValue(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    const parts = raw.filter((item): item is string => typeof item === "string");
+    return parts.length > 0 ? parts.join(", ") : null;
+  }
+  return null;
+}
+
+/**
  * 从框架无关的响应头对象（`Headers`、普通键值字典或 `{ get(name) }`）按大小写不敏感读取指定头值。
+ * 若字典存在大小写重复键且其一为 `null`/`undefined`，将继续查找非空有效值；数组值按 `", "` 拼接。
  */
 function readHeader(
   headers: EvolveAdminHeadersLike | null | undefined,
@@ -232,32 +323,40 @@ function readHeader(
     return null;
   }
   if (typeof (headers as { get?: unknown }).get === "function") {
-    const val = (headers as { get: (n: string) => string | null | undefined }).get(name);
-    return typeof val === "string" ? val : null;
+    const val = (headers as { get: (n: string) => unknown }).get(name);
+    return normalizeHeaderValue(val);
   }
-  const record = headers as Readonly<Record<string, string | null | undefined>>;
+  const record = headers as Readonly<Record<string, unknown>>;
   if (Object.hasOwn(record, name)) {
-    const direct = record[name];
-    return typeof direct === "string" ? direct : null;
+    const direct = normalizeHeaderValue(record[name]);
+    if (direct !== null) {
+      return direct;
+    }
   }
   const lower = name.toLowerCase();
   for (const [k, v] of Object.entries(record)) {
     if (k.toLowerCase() === lower) {
-      return typeof v === "string" ? v : null;
+      const normalized = normalizeHeaderValue(v);
+      if (normalized !== null) {
+        return normalized;
+      }
     }
   }
   return null;
 }
 
 /**
- * 判断框架无关响应对象是否处于 HTTP 2xx 成功状态。
+ * 判断框架无关响应对象是否处于成功状态（省略 `ok` 时允许 HTTP 2xx 与 `304 Not Modified`）。
  */
 function isResponseOk(resp: Response | EvolveAdminRawResponse): boolean {
-  return typeof resp.ok === "boolean" ? resp.ok : resp.status >= 200 && resp.status < 300;
+  if (typeof resp.ok === "boolean") {
+    return resp.ok;
+  }
+  return (resp.status >= 200 && resp.status < 300) || resp.status === 304;
 }
 
 /**
- * 从响应对象尽可能读取错误正文文本（异常静默回退为空串）。
+ * 从响应对象尽可能读取错误正文文本（`json() => null/undefined` 返回空串，避免拼出 `HTTP 500: ""`）。
  */
 async function readErrorBodyText(resp: Response | EvolveAdminRawResponse): Promise<string> {
   try {
@@ -265,11 +364,14 @@ async function readErrorBodyText(resp: Response | EvolveAdminRawResponse): Promi
       return await resp.text();
     }
     if (typeof resp.bytes === "function") {
-      return new TextDecoder().decode(await resp.bytes());
+      return decodeUtf8Bytes(await resp.bytes());
     }
     if (typeof resp.json === "function") {
       const parsed = await resp.json();
-      return typeof parsed === "string" ? parsed : JSON.stringify(parsed ?? "");
+      if (parsed === null || parsed === undefined) {
+        return "";
+      }
+      return typeof parsed === "string" ? parsed : JSON.stringify(parsed);
     }
     if (typeof resp.blob === "function") {
       return await (await resp.blob()).text();
@@ -286,7 +388,10 @@ async function readErrorBodyText(resp: Response | EvolveAdminRawResponse): Promi
 async function readParsedJson(
   resp: Response | EvolveAdminRawResponse
 ): Promise<{ empty: true } | { empty: false; value: unknown }> {
-  if (resp.status === 204 || resp.status === 205) {
+  if (resp.status === 204 || resp.status === 205 || resp.status === 304) {
+    return { empty: true };
+  }
+  if (readHeader(resp.headers, "content-length")?.trim() === "0") {
     return { empty: true };
   }
   if (typeof resp.text === "function") {
@@ -306,7 +411,11 @@ async function readParsedJson(
   }
   if (typeof resp.json === "function") {
     try {
-      return { empty: false, value: await resp.json() };
+      const value = await resp.json();
+      if (value === undefined) {
+        return { empty: true };
+      }
+      return { empty: false, value };
     } catch (err) {
       throw new AgentClientError(
         "INVALID_JSON_RESPONSE",
@@ -318,7 +427,7 @@ async function readParsedJson(
   if (typeof resp.bytes === "function" || typeof resp.blob === "function") {
     const text =
       typeof resp.bytes === "function"
-        ? new TextDecoder().decode(await resp.bytes())
+        ? decodeUtf8Bytes(await resp.bytes())
         : await (await resp.blob!()).text();
     if (text.trim() === "") {
       return { empty: true };

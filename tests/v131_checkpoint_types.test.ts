@@ -246,10 +246,11 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
       normalizeCheckpointConvergencePoint({ evolveRunId: "r1", reasoningTokens: 0 }, 0)
         .reasoningTokens
     ).toBe(0);
+    // P1-2 严格非负整数语义收紧：拒绝小数 Token 计数（含 128.6 / 0.4），避免四舍五入或静默归 0
     expect(
       normalizeCheckpointConvergencePoint({ evolveRunId: "r2", reasoningTokens: 128.6 }, 0)
         .reasoningTokens
-    ).toBe(129);
+    ).toBeNull();
     expect(
       normalizeCheckpointConvergencePoint({ evolve_run_id: "r3", reasoning_tokens: 64 }, 0)
         .reasoningTokens
@@ -310,7 +311,7 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
       ).reasoningTokens
     ).toBe(120);
 
-    // 顶层显式 null/undefined 时允许回落；零值 0 亦应准确还原
+    // P2-2 语义收紧：顶层显式 null 不再穿透回落嵌套 token_breakdown；仅 undefined 允许回落且零值 0 准确还原
     expect(
       normalizeCheckpointConvergencePoint(
         {
@@ -320,7 +321,7 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
         },
         0
       ).reasoningTokens
-    ).toBe(80);
+    ).toBeNull();
     expect(
       normalizeCheckpointConvergencePoint(
         {
@@ -332,7 +333,7 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
       ).reasoningTokens
     ).toBe(0);
 
-    // 兼容 eval_summary / tokenBreakdown / reasoningTokens 组合
+    // 兼容 eval_summary / tokenBreakdown / reasoningTokens 组合（P1-2 严格整数契约拒绝 55.6）
     expect(
       normalizeCheckpointConvergencePoint(
         {
@@ -341,7 +342,7 @@ describe("V1.3.1 · CheckpointEvalSummary 与 EvolveRunRecord 强类型扩展", 
         },
         0
       ).reasoningTokens
-    ).toBe(56);
+    ).toBeNull();
     expect(
       normalizeCheckpointConvergencePoint(
         {
