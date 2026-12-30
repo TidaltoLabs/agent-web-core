@@ -2,6 +2,21 @@
 
 所有重要变更都将记录在本文件中。格式遵循 Keep a Changelog。
 
+## [1.5.1] - 2026-12-30
+
+### 修复与加固
+- 同步锁步升级根工作区、`@tidaltolabs/agent-client` 与 `@tidaltolabs/agent-state` 至 `1.5.1`，并对齐 `@tidaltolabs/agent-protocol` 依赖边界至 `^1.5.1`。
+- **流取消 `body.cancel` 安全守卫与幂等一次性取消**：
+  - `transport-port.ts`：新增 `safeCancelReadableBody` 守卫 `body.cancel` 存在性并隔离同步/异步异常；在 `wrapFetchResponse` 与 `createCustomTransport` 中增加一次性 `cancelled` 幂等标志并隔离 `raw.cancel` 异常。
+  - `sse-stream.ts`：`consumeSseResponse` 区分 `usesReadableBody`，进入 `readSseStream` 前若已 `aborted` 则安全单次取消 `resp`；`usesReadableBody=true` 时交由 `readSseStream` 内部 `reader.cancel` 取消而不重复调用 `resp.cancel`，纯 `AsyncIterable` 路径通过 `respCancelled` 保证单次取消。
+- **`readSseStream` 防双次 cancel 与同步抛错隔离（`R15-WEB P1-1/P1-2`）**：
+  - `sse-reader.ts`：新增 `sourceCancelled` 一次性幂等标志，确保运行中 `abort()`、预取消与正常退出下 `reader.cancel()` / `asyncIter.return()` 最多仅调用 1 次；为所有取消调用增加存在性检查与 `try/catch` + `Promise.resolve().catch` 隔离同步与异步抛错，保证预取消与 `finally` 分支必执行 `reader.releaseLock()`。
+- **401 重放前裸 port 异常隔离（`R15-WEB P2-1`）**：
+  - `http-transport.ts` / `transport-port.ts`：为 401 重放前 `resp.cancel?.()` 包裹 `try/catch`，隔离裸 `AgentTransportPort` 同步抛错。
+- **`getHeaders` 放宽 `string | undefined`**：
+  - `endpoints.ts` / `http-transport.ts` / `transport-port.ts`：将 `getHeaders` 返回类型放宽为支持 `undefined` 值键（`Record<string, string | undefined>`），同步放宽 `mergeHeadersCaseInsensitive` 参数类型并保持跳过 `undefined` 与原型污染防护。
+- **回归测试**：新增 `v151_cancel_and_headers.test.ts` 覆盖缺失 `body.cancel`、同步/异步抛错隔离、分离计数器单次取消、锁释放、裸端口 401 单飞刷新及 `getHeaders` 类型与运行时过滤。
+
 ## [1.5.0] - 2026-12-30
 
 ### 新增与加固
