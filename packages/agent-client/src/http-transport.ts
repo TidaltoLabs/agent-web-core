@@ -126,7 +126,11 @@ export class AgentHttpTransport {
     const requestEpoch = this.refresher?.epoch ?? 0;
     let resp = await this.port.send(await buildRequest());
     if (this.refresher && (await this.isUnauthorized(resp))) {
-      await Promise.resolve(resp.cancel?.()).catch(() => undefined);
+      try {
+        await Promise.resolve(resp.cancel?.());
+      } catch {
+        // 隔离裸 AgentTransportPort 在 401 重放前 cancel 同步抛错或异步拒绝
+      }
       if (init.signal?.aborted) {
         const abortErr = new Error("请求在令牌刷新前已中止");
         abortErr.name = "AbortError";

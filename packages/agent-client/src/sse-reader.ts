@@ -218,12 +218,29 @@ export async function* readSseStream(
       })
     : null;
 
+  let sourceCancelled = false;
   const cancelSource = (): void => {
     resolveAbortRace?.();
+    if (sourceCancelled) {
+      return;
+    }
+    sourceCancelled = true;
     if (reader) {
-      void reader.cancel().catch(() => undefined);
-    } else if (asyncIter?.return) {
-      void asyncIter.return().catch(() => undefined);
+      if (typeof reader.cancel === "function") {
+        try {
+          const p = reader.cancel();
+          void Promise.resolve(p).catch(() => undefined);
+        } catch {
+          // 隔离 reader.cancel 同步抛错
+        }
+      }
+    } else if (asyncIter && typeof asyncIter.return === "function") {
+      try {
+        const p = asyncIter.return();
+        void Promise.resolve(p).catch(() => undefined);
+      } catch {
+        // 隔离 asyncIter.return 同步抛错
+      }
     }
   };
   const onAbort = () => {
@@ -231,12 +248,15 @@ export async function* readSseStream(
   };
   if (signal) {
     if (signal.aborted) {
-      cancelSource();
-      if (reader) {
-        try {
-          reader.releaseLock();
-        } catch {
-          // 忽略已释放锁
+      try {
+        cancelSource();
+      } finally {
+        if (reader) {
+          try {
+            reader.releaseLock();
+          } catch {
+            // 忽略已释放锁
+          }
         }
       }
       return;
@@ -351,21 +371,40 @@ export async function* readSseStream(
     signal?.removeEventListener("abort", onAbort);
     try {
       if (reader) {
-        if (signal?.aborted) {
-          void reader.cancel().catch(() => undefined);
-        } else {
-          await reader.cancel();
+        if (!sourceCancelled && typeof reader.cancel === "function") {
+          sourceCancelled = true;
+          try {
+            if (signal?.aborted) {
+              const p = reader.cancel();
+              void Promise.resolve(p).catch(() => undefined);
+            } else {
+              await reader.cancel();
+            }
+          } catch {
+            // 忽略已关闭或异常流的 cancel 异常
+          }
         }
-        reader.releaseLock();
-      } else if (asyncIter?.return) {
-        if (signal?.aborted) {
-          void asyncIter.return().catch(() => undefined);
-        } else {
-          await asyncIter.return();
+      } else if (asyncIter && typeof asyncIter.return === "function" && !sourceCancelled) {
+        sourceCancelled = true;
+        try {
+          if (signal?.aborted) {
+            const p = asyncIter.return();
+            void Promise.resolve(p).catch(() => undefined);
+          } else {
+            await asyncIter.return();
+          }
+        } catch {
+          // 忽略已关闭或异常迭代器的 return 异常
         }
       }
-    } catch {
-      // 忽略已关闭流的 cancel 异常
+    } finally {
+      if (reader) {
+        try {
+          reader.releaseLock();
+        } catch {
+          // 忽略已释放锁
+        }
+      }
     }
   }
 }
