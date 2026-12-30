@@ -174,7 +174,8 @@ function resolveOutcomeCategory(
   stage: string | null,
   gatePassed: boolean | null,
   overfitSuspected: boolean | null,
-  hasCandidate: boolean
+  hasCandidate: boolean,
+  decision: string | null = null
 ): EvolveNarrativeOutcomeCategory {
   if (stage === "promoted") {
     return "promoted";
@@ -213,9 +214,102 @@ function resolveOutcomeCategory(
     if (gatePassed === false) {
       return "kept_base_gate_rejected";
     }
+    if (gatePassed === true || decision === "PROMOTE_CANDIDATE") {
+      return "awaiting_review";
+    }
     return "unknown";
   }
   return "unknown";
+}
+
+/**
+ * 当顶层未提供 `replayStats` 时，从 `outcomes[*].replayStats` 保守聚合回放安全统计（严守 Fail-Closed）。
+ */
+function aggregateOutcomeReplayStats(
+  evalView: EvalReportDiagnosticsView | null
+): EvolveReplayStatsView | null {
+  if (!evalView || !Array.isArray(evalView.outcomes)) {
+    return null;
+  }
+  const items: EvolveReplayStatsView[] = [];
+  for (const outcome of evalView.outcomes) {
+    if (!isPlainRecord(outcome)) {
+      continue;
+    }
+    const rs = outcome.replayStats;
+    if (rs && isPlainRecord(rs)) {
+      items.push(rs as unknown as EvolveReplayStatsView);
+    }
+  }
+  if (items.length === 0) {
+    return null;
+  }
+  if (items.length === 1) {
+    return items[0] ?? null;
+  }
+
+  let realHandlerCallsSum = 0;
+  let allRealCallsKnownZero = true;
+  let anyRealCallsPositive = false;
+
+  let hitsSum = 0;
+  let hasHits = false;
+  let missesSum = 0;
+  let hasMisses = false;
+  let minHitRate: number | null = null;
+
+  for (const item of items) {
+    const rhc = toNullableNonNegativeInt(item.realHandlerCalls);
+    if (rhc === null) {
+      allRealCallsKnownZero = false;
+    } else if (rhc > 0) {
+      anyRealCallsPositive = true;
+      allRealCallsKnownZero = false;
+      realHandlerCallsSum += rhc;
+    }
+
+    const h = toNullableNonNegativeInt(item.hits);
+    if (h !== null) {
+      hasHits = true;
+      hitsSum += h;
+    }
+    const m = toNullableNonNegativeInt(item.misses);
+    if (m !== null) {
+      hasMisses = true;
+      missesSum += m;
+    }
+    const hr = toNullableUnitInterval(item.hitRate);
+    if (hr !== null) {
+      minHitRate = minHitRate === null ? hr : Math.min(minHitRate, hr);
+    }
+  }
+
+  const realHandlerCalls = anyRealCallsPositive
+    ? realHandlerCallsSum
+    : allRealCallsKnownZero
+      ? 0
+      : null;
+  const hits = hasHits ? hitsSum : null;
+  const misses = hasMisses ? missesSum : null;
+  const denom = (hits ?? 0) + (misses ?? 0);
+  const hitRate =
+    hasHits && hasMisses && denom > 0 ? hitsSum / denom : minHitRate;
+
+  return {
+    hits,
+    misses,
+    hitRate,
+    missedTools: null,
+    realHandlerCalls,
+    fixtureEntries: null,
+    fixtureSha256: null,
+    offlineOnly: null,
+    onMiss: null,
+    recordedCalls: null,
+    skippedCalls: null,
+    totalCalls: null,
+    uniqueTools: null
+  };
 }
 
 function collectOutcomeDimensions(
@@ -478,13 +572,27 @@ export function buildEvolveNarrativeFacts(
 
   const { topFailures, totalFailureCount } = aggregateTopFailures(evalView, topFailureLimit);
 
-  const replaySource = runView?.replayStats ?? evalView?.replayStats ?? null;
+  const replaySource =
+    runView?.replayStats ?? evalView?.replayStats ?? aggregateOutcomeReplayStats(evalView);
+  const rawDecision = isPlainRecord(evalView)
+    ? (evalView as Readonly<Record<string, unknown>>).decision
+    : null;
+  const decision =
+    typeof rawDecision === "string" && rawDecision.trim().length > 0
+      ? rawDecision.trim()
+      : null;
   const tokenBreakdownSource = runView?.tokenBreakdown ?? evalView?.tokenBreakdown ?? null;
   const totalTokensSource = runView?.tokensUsed ?? evalView?.tokensUsed ?? null;
   const costUsdSource = runView?.costUsd ?? evalView?.costUsd ?? null;
 
   return {
-    outcomeCategory: resolveOutcomeCategory(stage, gatePassed, overfitSuspected, hasCandidate),
+    outcomeCategory: resolveOutcomeCategory(
+      stage,
+      gatePassed,
+      overfitSuspected,
+      hasCandidate,
+      decision
+    ),
     stage,
     gatePassed,
     overfitSuspected,

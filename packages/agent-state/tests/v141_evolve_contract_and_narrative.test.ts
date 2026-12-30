@@ -252,8 +252,13 @@ describe("V1.4.1 · F6 buildEvolveNarrativeFacts 纯数据结构摘要构建器"
         expected: "kept_base_gate_rejected"
       },
       {
-        label: "report-only no verdict",
+        label: "report-only gate passed",
         input: parseEvalReportDiagnostics({ gate_verdict: { passed: true } }),
+        expected: "awaiting_review"
+      },
+      {
+        label: "report-only no verdict",
+        input: parseEvalReportDiagnostics({}),
         expected: "unknown"
       }
     ];
@@ -494,5 +499,96 @@ describe("V1.4.1 · F6 buildEvolveNarrativeFacts 纯数据结构摘要构建器"
     });
     const serialized = JSON.stringify(buildEvolveNarrativeFacts(run));
     expect(serialized).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it("顶层缺失 replayStats 时从 outcomes[*].replayStats 执行 Fail-Closed 兜底聚合", () => {
+    // 1. 单条 outcome 直接透传
+    const singleRun = parseEvolveRunDiagnostics({
+      evolveRunId: "single-oc",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          {
+            dimension: "INV",
+            replay_stats: { hits: 10, misses: 0, hit_rate: 1.0, real_handler_calls: 0 }
+          }
+        ]
+      }
+    });
+    expect(buildEvolveNarrativeFacts(singleRun).replaySafety).toEqual({
+      status: "verified_zero_real_calls",
+      hits: 10,
+      misses: 0,
+      hitRate: 1.0,
+      realHandlerCalls: 0
+    });
+
+    // 2. 多条全部 real_handler_calls === 0 -> verified_zero_real_calls 并累加 hits/misses
+    const multiOkRun = parseEvolveRunDiagnostics({
+      evolveRunId: "multi-ok",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          {
+            dimension: "INV",
+            replay_stats: { hits: 6, misses: 0, hit_rate: 1.0, real_handler_calls: 0 }
+          },
+          {
+            dimension: "DOM",
+            replay_stats: { hits: 4, misses: 0, hit_rate: 1.0, real_handler_calls: 0 }
+          }
+        ]
+      }
+    });
+    expect(buildEvolveNarrativeFacts(multiOkRun).replaySafety).toEqual({
+      status: "verified_zero_real_calls",
+      hits: 10,
+      misses: 0,
+      hitRate: 1.0,
+      realHandlerCalls: 0
+    });
+
+    // 3. 任一 outcome 缺失 real_handler_calls -> Fail-Closed 为 unrecorded（严禁伪报 verified_zero_real_calls）
+    const multiMissingRun = parseEvolveRunDiagnostics({
+      evolveRunId: "multi-missing",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          {
+            dimension: "INV",
+            replay_stats: { hits: 6, misses: 0, hit_rate: 1.0, real_handler_calls: 0 }
+          },
+          {
+            dimension: "DOM",
+            replay_stats: { hits: 4, misses: 0, hit_rate: 1.0 }
+          }
+        ]
+      }
+    });
+    const missingFacts = buildEvolveNarrativeFacts(multiMissingRun).replaySafety;
+    expect(missingFacts.status).toBe("unrecorded");
+    expect(missingFacts.realHandlerCalls).toBeNull();
+
+    // 4. 任一 outcome real_handler_calls > 0 -> real_calls_detected
+    const multiLeakRun = parseEvolveRunDiagnostics({
+      evolveRunId: "multi-leak",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          {
+            dimension: "INV",
+            replay_stats: { hits: 6, misses: 0, hit_rate: 1.0, real_handler_calls: 0 }
+          },
+          {
+            dimension: "DOM",
+            replay_stats: { hits: 3, misses: 1, hit_rate: 0.75, real_handler_calls: 2 }
+          }
+        ]
+      }
+    });
+    const leakFacts = buildEvolveNarrativeFacts(multiLeakRun).replaySafety;
+    expect(leakFacts.status).toBe("real_calls_detected");
+    expect(leakFacts.realHandlerCalls).toBe(2);
+    expect(leakFacts.hitRate).toBeCloseTo(0.9, 10);
   });
 });
