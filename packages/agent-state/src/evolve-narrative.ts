@@ -3,14 +3,16 @@ import {
   toNullableNonNegativeInt,
   toNullableUnitInterval
 } from "./checkpoint-series.js";
-import type {
-  EvalCandidateSource,
-  EvalReportDiagnosticsView,
-  EvalSetName,
-  EvolveFailureSummaryItem,
-  EvolveReplayStatsView,
-  EvolveRunDiagnosticsView,
-  EvolveTokenBreakdownView
+import {
+  parseEvolveReplayStats,
+  type EvalCandidateSource,
+  type EvalReportDiagnosticsView,
+  type EvalSetName,
+  type EvalSnapshotDiagnosticsView,
+  type EvolveFailureSummaryItem,
+  type EvolveReplayStatsView,
+  type EvolveRunDiagnosticsView,
+  type EvolveTokenBreakdownView
 } from "./evolve-diagnostics.js";
 import { isPlainRecord } from "./turn-clone.js";
 
@@ -157,8 +159,8 @@ function buildDeltaItem(
   baselineRaw: unknown,
   candidateRaw: unknown
 ): EvolveNarrativeDeltaItem {
-  const baseline = toNullableNonNegativeFinite(baselineRaw);
-  const candidate = toNullableNonNegativeFinite(candidateRaw);
+  const baseline = toNullableUnitInterval(baselineRaw);
+  const candidate = toNullableUnitInterval(candidateRaw);
   if (baseline === null || candidate === null) {
     return { baseline, candidate, delta: null };
   }
@@ -168,6 +170,27 @@ function buildDeltaItem(
     candidate,
     delta: diff === 0 ? 0 : diff
   };
+}
+
+/**
+ * 读取候选集通过率：一旦 `candidate[setName]` 快照存在即锁定其 `passRate`（显式 `null` 不穿透回落）。
+ */
+function pickCandidateSetPassRate(
+  candidate: EvalSnapshotDiagnosticsView | null,
+  evalView: EvalReportDiagnosticsView | null,
+  setName: EvalSetName,
+  evalScoreFallback: number | null | undefined,
+  runScoreFallback: number | null | undefined
+): unknown {
+  const candSet = candidate ? candidate[setName] : null;
+  if (isPlainRecord(candSet)) {
+    return candSet.passRate;
+  }
+  const evalSet = evalView ? evalView[setName] : null;
+  if (isPlainRecord(evalSet)) {
+    return evalSet.passRate;
+  }
+  return evalScoreFallback ?? runScoreFallback ?? null;
 }
 
 function resolveOutcomeCategory(
@@ -232,30 +255,35 @@ function aggregateOutcomeReplayStats(
     return null;
   }
   const items: EvolveReplayStatsView[] = [];
+  let missingOutcomeCount = 0;
   for (const outcome of evalView.outcomes) {
     if (!isPlainRecord(outcome)) {
       continue;
     }
-    const rs = outcome.replayStats;
-    if (rs && isPlainRecord(rs)) {
-      items.push(rs as unknown as EvolveReplayStatsView);
+    const rawRs = outcome.replayStats;
+    const rs = parseEvolveReplayStats(rawRs, { acceptSnakeCase: true });
+    if (rs === null) {
+      missingOutcomeCount += 1;
+      continue;
     }
+    items.push(rs);
   }
   if (items.length === 0) {
     return null;
   }
-  if (items.length === 1) {
+  if (items.length === 1 && missingOutcomeCount === 0) {
     return items[0] ?? null;
   }
 
   let realHandlerCallsSum = 0;
-  let allRealCallsKnownZero = true;
+  let allRealCallsKnownZero = missingOutcomeCount === 0;
   let anyRealCallsPositive = false;
 
   let hitsSum = 0;
   let hasHits = false;
   let missesSum = 0;
   let hasMisses = false;
+  let allHaveHitsAndMisses = missingOutcomeCount === 0;
   let minHitRate: number | null = null;
 
   for (const item of items) {
@@ -269,14 +297,17 @@ function aggregateOutcomeReplayStats(
     }
 
     const h = toNullableNonNegativeInt(item.hits);
+    const m = toNullableNonNegativeInt(item.misses);
     if (h !== null) {
       hasHits = true;
       hitsSum += h;
     }
-    const m = toNullableNonNegativeInt(item.misses);
     if (m !== null) {
       hasMisses = true;
       missesSum += m;
+    }
+    if (h === null || m === null) {
+      allHaveHitsAndMisses = false;
     }
     const hr = toNullableUnitInterval(item.hitRate);
     if (hr !== null) {
@@ -291,9 +322,14 @@ function aggregateOutcomeReplayStats(
       : null;
   const hits = hasHits ? hitsSum : null;
   const misses = hasMisses ? missesSum : null;
-  const denom = (hits ?? 0) + (misses ?? 0);
-  const hitRate =
-    hasHits && hasMisses && denom > 0 ? hitsSum / denom : minHitRate;
+  const denom = hitsSum + missesSum;
+  let hitRate: number | null;
+  if (allHaveHitsAndMisses && denom > 0) {
+    const computed = hitsSum / denom;
+    hitRate = minHitRate !== null ? Math.min(computed, minHitRate) : computed;
+  } else {
+    hitRate = minHitRate;
+  }
 
   return {
     hits,
@@ -490,7 +526,10 @@ export function buildEvolveNarrativeFacts(
 ): EvolveNarrativeFacts {
   const topFailureLimit = sanitizeTopFailureLimit(options.topFailureLimit);
   const highReasoningThreshold =
-    options.highReasoningRatioThreshold ?? DEFAULT_HIGH_REASONING_RATIO_THRESHOLD;
+    Object.hasOwn(options, "highReasoningRatioThreshold") &&
+    options.highReasoningRatioThreshold !== undefined
+      ? options.highReasoningRatioThreshold
+      : DEFAULT_HIGH_REASONING_RATIO_THRESHOLD;
 
   if (!isPlainRecord(input)) {
     return {
@@ -552,21 +591,27 @@ export function buildEvolveNarrativeFacts(
   const deltas: EvolveNarrativeDeltaSet = {
     diag: buildDeltaItem(
       baseline?.diag?.passRate,
-      candidate?.diag?.passRate ?? evalView?.diag?.passRate ?? evalView?.diagScore ?? scores?.diag
+      pickCandidateSetPassRate(candidate, evalView, "diag", evalView?.diagScore, scores?.diag)
     ),
     regression: buildDeltaItem(
       baseline?.regression?.passRate,
-      candidate?.regression?.passRate ??
-        evalView?.regression?.passRate ??
-        evalView?.regressionScore ??
+      pickCandidateSetPassRate(
+        candidate,
+        evalView,
+        "regression",
+        evalView?.regressionScore,
         scores?.regression
+      )
     ),
     holdout: buildDeltaItem(
       baseline?.holdout?.passRate,
-      candidate?.holdout?.passRate ??
-        evalView?.holdout?.passRate ??
-        evalView?.holdoutScore ??
+      pickCandidateSetPassRate(
+        candidate,
+        evalView,
+        "holdout",
+        evalView?.holdoutScore,
         scores?.holdout
+      )
     )
   };
 

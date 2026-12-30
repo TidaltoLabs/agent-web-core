@@ -589,6 +589,124 @@ describe("V1.4.1 · F6 buildEvolveNarrativeFacts 纯数据结构摘要构建器"
     const leakFacts = buildEvolveNarrativeFacts(multiLeakRun).replaySafety;
     expect(leakFacts.status).toBe("real_calls_detected");
     expect(leakFacts.realHandlerCalls).toBe(2);
-    expect(leakFacts.hitRate).toBeCloseTo(0.9, 10);
+    // 保守取聚合比值 (0.9) 与单维显式最小值 (0.75) 的下界
+    expect(leakFacts.hitRate).toBe(0.75);
+  });
+
+  it("R13 红队回归：P1-1/P1-2/P1-3 与 P2-4/P2-5/P2-6 全部闭合", () => {
+    // P1-1a: 任一 outcome 缺失 replayStats 时禁止误报 verified_zero_real_calls
+    const nullOutcomeRun = parseEvolveRunDiagnostics({
+      evolveRunId: "r13-null-oc",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          { replay_stats: { hits: 5, misses: 0, hit_rate: 1, real_handler_calls: 0 } },
+          { replay_stats: null }
+        ]
+      }
+    });
+    expect(buildEvolveNarrativeFacts(nullOutcomeRun).replaySafety.status).toBe("unrecorded");
+    expect(buildEvolveNarrativeFacts(nullOutcomeRun).replaySafety.realHandlerCalls).toBeNull();
+
+    // P1-1b: 混合缺失 hits/misses 不得丢弃低 hitRate
+    const mixedHitRateRun = parseEvolveRunDiagnostics({
+      evolveRunId: "r13-mixed-hr",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          { replay_stats: { hits: 10, misses: 0, hit_rate: 1, real_handler_calls: 0 } },
+          { replay_stats: { hit_rate: 0.2, real_handler_calls: 0 } }
+        ]
+      }
+    });
+    expect(buildEvolveNarrativeFacts(mixedHitRateRun).replaySafety.hitRate).toBe(0.2);
+    expect(buildEvolveNarrativeFacts(mixedHitRateRun).replaySafety.status).toBe(
+      "partial_replay_zero_real_calls"
+    );
+
+    // P1-1c: 矛盾显式低 hitRate 取保守下界
+    const contradictRun = parseEvolveRunDiagnostics({
+      evolveRunId: "r13-contradict",
+      stage: "awaiting_review",
+      evalSummary: {
+        outcomes: [
+          { replay_stats: { hits: 10, misses: 0, hit_rate: 0.5, real_handler_calls: 0 } },
+          { replay_stats: { hits: 10, misses: 0, hit_rate: 0.5, real_handler_calls: 0 } }
+        ]
+      }
+    });
+    expect(buildEvolveNarrativeFacts(contradictRun).replaySafety.hitRate).toBe(0.5);
+    expect(buildEvolveNarrativeFacts(contradictRun).replaySafety.status).toBe(
+      "partial_replay_zero_real_calls"
+    );
+
+    // P1-2: candidate.diag.passRate === null 不穿透外层 diag / diagScore / scores
+    const nullCandRun = parseEvolveRunDiagnostics({
+      evolveRunId: "r13-null-cand",
+      stage: "rejected",
+      diagScore: 0.55,
+      evalSummary: {
+        baseline: { diag: { pass_rate: 0.8 } },
+        candidate: { diag: { pass_rate: null } },
+        diag: { pass_rate: 0.5 },
+        gate_verdict: { status: "reject_ungraded", passed: false }
+      }
+    });
+    expect(buildEvolveNarrativeFacts(nullCandRun).deltas.diag).toEqual({
+      baseline: 0.8,
+      candidate: null,
+      delta: null
+    });
+
+    // P1-3: evalView.decision === "PROMOTE_CANDIDATE" 正确透传
+    const promoteReport = parseEvalReportDiagnostics({ decision: "PROMOTE_CANDIDATE" });
+    expect(promoteReport.decision).toBe("PROMOTE_CANDIDATE");
+    expect(buildEvolveNarrativeFacts(promoteReport).outcomeCategory).toBe("awaiting_review");
+
+    // P2-4: flattenThreeSetDiagnostics 拦截手工构造的非法计数
+    const handBuilt = {
+      ...promoteReport,
+      diag: {
+        name: "diag" as const,
+        passRate: 0.5,
+        sampleSize: 2,
+        passedCount: 1,
+        failureBreakdown: {
+          valid_pos: 2,
+          zero_err: 0,
+          neg_err: -2,
+          inf_err: Number.POSITIVE_INFINITY,
+          nan_err: Number.NaN,
+          float_err: 1.5,
+          str_err: "4" as unknown as number
+        },
+        sampleNotes: []
+      }
+    };
+    expect(flattenThreeSetDiagnostics(handBuilt).map((r) => r.kind === "failure_breakdown" ? r.code : "")).toEqual([
+      "valid_pos"
+    ]);
+    expect(
+      flattenThreeSetDiagnostics(handBuilt, { includeZeroCounts: true }).map((r) =>
+        r.kind === "failure_breakdown" ? r.code : ""
+      )
+    ).toEqual(["valid_pos", "zero_err"]);
+
+    // P2-5: pass_rate 越界归 null；显式 null 阈值不回退 0.5
+    const overRateReport = parseEvalReportDiagnostics({
+      baseline: { diag: { pass_rate: 0.5 } },
+      candidate: { diag: { pass_rate: 1.5 } },
+      token_breakdown: { completion_tokens: 100, reasoning_tokens: 60 }
+    });
+    expect(buildEvolveNarrativeFacts(overRateReport).deltas.diag.delta).toBeNull();
+    expect(
+      buildEvolveNarrativeFacts(overRateReport, {
+        highReasoningRatioThreshold: null as unknown as number
+      }).tokenUsage.highReasoningShare
+    ).toBe(false);
+
+    // P2-6: 全非法元素数组返回 null（显式空数组仍保留）
+    expect(parseEvolveReplayStats({ missed_tools: [123] })).toBeNull();
+    expect(parseEvolveReplayStats({ missed_tools: [] })?.missedTools).toEqual([]);
   });
 });

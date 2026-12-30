@@ -114,6 +114,7 @@ export type EvalCandidateSource = "bestCandidate" | "best_candidate" | "candidat
  * 统一解析后的 `eval_report.json` / `evalSummary` 诊断视图模型（零 UI 文案/颜色）。
  */
 export interface EvalReportDiagnosticsView {
+  readonly decision?: string | null;
   readonly diagScore: number | null;
   readonly regressionScore: number | null;
   readonly holdoutScore: number | null;
@@ -225,6 +226,9 @@ function toNullableStringArray(raw: unknown): readonly string[] | null {
     if (str !== null) {
       out.push(str.trim());
     }
+  }
+  if (raw.length > 0 && out.length === 0) {
+    return null;
   }
   return out;
 }
@@ -618,6 +622,7 @@ export function parseEvalReportDiagnostics(
     : null;
 
   return {
+    decision: toTrimmedNullableString(raw.decision),
     diagScore: resolveWithFallback(
       readDual(raw, "diagScore", "diag_score", acceptSnakeCase),
       toNullableNonNegativeFinite,
@@ -863,7 +868,15 @@ export function flattenThreeSetDiagnostics(
       continue;
     }
     const breakdownEntries = Object.entries(setView.failureBreakdown)
-      .filter(([, count]) => includeZeroCounts || count > 0)
+      .flatMap(([code, rawCount]): Array<[string, number]> => {
+        if (typeof rawCount !== "number" || !Number.isSafeInteger(rawCount) || rawCount < 0) {
+          return [];
+        }
+        if (!includeZeroCounts && rawCount <= 0) {
+          return [];
+        }
+        return [[code, rawCount]];
+      })
       .sort((a, b) => b[1] - a[1] || compareAscii(a[0], b[0]));
     for (const [code, count] of breakdownEntries) {
       rows.push({
