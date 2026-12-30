@@ -1,5 +1,14 @@
 import { mergeHeadersCaseInsensitive } from "./endpoints.js";
 import { AgentClientError } from "./errors.js";
+import {
+  FetchAgentTransport,
+  SingleFlightRefresher,
+  defaultParseEnvelopeError,
+  type AgentTransportPort,
+  type AgentTransportRequest,
+  type AgentTransportResponse,
+  type EnvelopeErrorParser
+} from "./transport-port.js";
 
 /**
  * 判断异常对象是否为 Fetch / AbortController 产生的 AbortError。
@@ -11,69 +20,17 @@ export function isAbortError(err: unknown): boolean {
 /**
  * 解析 HTTP 非 2xx 或业务信封错误体（兼容 `{ code, message }`、`detail` 对象与 FastAPI 验证错误数组）。
  */
-export function parseEnvelopeError(
-  bodyText: string,
-  httpStatus: number,
-  errorCodeHeader?: string | null
-): { code: string; message: string; retryable: boolean } {
-  const fallbackStatus = httpStatus || 500;
-  let code = errorCodeHeader?.trim() || `HTTP_${fallbackStatus}`;
-  let message = `HTTP ${fallbackStatus}`;
-  if (bodyText) {
-    try {
-      const json: unknown = JSON.parse(bodyText);
-      if (json && typeof json === "object") {
-        const obj = json as {
-          code?: number | string;
-          message?: string;
-          detail?:
-            | string
-            | { code?: number | string; message?: string }
-            | Array<{ loc?: unknown[]; msg?: string }>;
-        };
-        const detailObj =
-          obj.detail && typeof obj.detail === "object" && !Array.isArray(obj.detail)
-            ? obj.detail
-            : null;
-        const rawCode = obj.code ?? detailObj?.code;
-        if (rawCode !== undefined && rawCode !== null && String(rawCode).trim() !== "") {
-          code = String(rawCode);
-        }
-        let rawMsg: string | undefined =
-          obj.message ||
-          detailObj?.message ||
-          (typeof obj.detail === "string" ? obj.detail : undefined);
-        if (!rawMsg && Array.isArray(obj.detail)) {
-          const parts = obj.detail
-            .map((item) => {
-              if (!item || typeof item !== "object") return "";
-              const loc = Array.isArray(item.loc) ? item.loc.map(String).join(".") : "";
-              const msg = typeof item.msg === "string" ? item.msg : "";
-              return loc && msg ? `${loc}: ${msg}` : msg || loc;
-            })
-            .filter(Boolean);
-          if (parts.length > 0) {
-            rawMsg = parts.join("; ");
-          }
-        }
-        message = rawMsg ? String(rawMsg) : `${message}: ${bodyText}`;
-      } else {
-        message = `${message}: ${bodyText}`;
-      }
-    } catch {
-      message = `${message}: ${bodyText}`;
-    }
-  }
-  return {
-    code,
-    message,
-    retryable: fallbackStatus === 429 || (fallbackStatus >= 500 && fallbackStatus < 600)
-  };
-}
+export const parseEnvelopeError: EnvelopeErrorParser = defaultParseEnvelopeError;
 
 export interface AgentHttpTransportOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** 可选平台无关传输端口（优先于 `fetchImpl`，传入时不再强依赖全局 `fetch`）。 */
+  transport?: AgentTransportPort;
+  /** 可外置的未授权响应判定钩子（默认 `res.status === 401`）。 */
+  isUnauthorized?: (response: AgentTransportResponse) => boolean | Promise<boolean>;
+  /** 可外置的错误体解析钩子（默认 `parseEnvelopeError`）。 */
+  parseError?: EnvelopeErrorParser;
   getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   onUnauthorized?: () => Promise<void> | void;
   credentials?: RequestCredentials;
@@ -83,36 +40,34 @@ export interface AgentHttpTransportOptions {
 /**
  * 底层受鉴权 HTTP 传输层：封装动态请求头合并、URL 规范化、credentials 透传、
  * 并发 401 single-flight 令牌刷新（含 `refreshEpoch` 防二次刷新）及 JSON/Blob 解包。
+ * 支持通过 `options.transport` 注入任意平台无关 `AgentTransportPort` 实现。
  */
 export class AgentHttpTransport {
   private readonly baseUrl: string;
-  private readonly customFetch?: typeof fetch;
+  private readonly port: AgentTransportPort;
   private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly onUnauthorized?: () => Promise<void> | void;
+  private readonly refresher: SingleFlightRefresher | null;
+  private readonly isUnauthorized: (response: AgentTransportResponse) => boolean | Promise<boolean>;
+  private readonly parseError: EnvelopeErrorParser;
   public readonly credentials?: RequestCredentials;
   private readonly unwrapResponse?: (raw: unknown, response: Response) => unknown;
-  private refreshEpoch = 0;
-  private refreshPromise: Promise<void> | null = null;
 
   constructor(options: AgentHttpTransportOptions) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
-    this.customFetch = options.fetchImpl;
-    if (typeof this.resolveFetch() !== "function") {
-      throw new AgentClientError("FETCH_UNAVAILABLE", "当前环境缺少 fetch 实现，请注入 fetchImpl。");
-    }
+    this.credentials = options.credentials;
+    this.port =
+      options.transport ??
+      new FetchAgentTransport({
+        fetchImpl: options.fetchImpl,
+        credentials: options.credentials
+      });
     this.getHeaders = options.getHeaders;
     this.onUnauthorized = options.onUnauthorized;
-    this.credentials = options.credentials;
+    this.refresher = this.onUnauthorized ? new SingleFlightRefresher(this.onUnauthorized) : null;
+    this.isUnauthorized = options.isUnauthorized ?? ((res) => res.status === 401);
+    this.parseError = options.parseError ?? parseEnvelopeError;
     this.unwrapResponse = options.unwrapResponse;
-  }
-
-  private resolveFetch(): typeof fetch {
-    if (this.customFetch) {
-      return this.customFetch;
-    }
-    return typeof globalThis.fetch === "function"
-      ? globalThis.fetch.bind(globalThis)
-      : globalThis.fetch;
   }
 
   buildUrl(pathname: string): string {
@@ -128,34 +83,13 @@ export class AgentHttpTransport {
   }
 
   /**
-   * 并发 401 刷新 single-flight 去重并结合 `refreshEpoch` 防止陈旧请求触发二次刷新。
-   * 同步抛错与异步 reject 均不会递增 `refreshEpoch`，允许后续请求重试刷新。
+   * 底层平台无关发送方法（返回完整 `AgentTransportResponse`，保留 `stream()` 与大小写归一化 `headers`）。
    */
-  private async runUnauthorizedRefresh(seenEpoch: number): Promise<void> {
-    if (!this.onUnauthorized || this.refreshEpoch > seenEpoch) {
-      return;
-    }
-    if (!this.refreshPromise) {
-      const pending = Promise.resolve()
-        .then(() => this.onUnauthorized!())
-        .then(() => {
-          this.refreshEpoch += 1;
-        })
-        .finally(() => {
-          if (this.refreshPromise === pending) {
-            this.refreshPromise = null;
-          }
-        });
-      this.refreshPromise = pending;
-    }
-    await this.refreshPromise;
-  }
-
-  async fetchWithAuthRetry(
+  async fetchTransportWithAuthRetry(
     pathname: string,
     init: RequestInit = {},
     defaultHeaders: Record<string, string> = {}
-  ): Promise<Response> {
+  ): Promise<AgentTransportResponse> {
     const url = this.buildUrl(pathname);
     const mergedCredentials = init.credentials ?? this.credentials;
     const makeHeaders = async (): Promise<Record<string, string>> => {
@@ -163,31 +97,32 @@ export class AgentHttpTransport {
       return this.resolveHeaders(extra);
     };
 
-    const reqBase: RequestInit = {
-      ...init,
+    const buildRequest = async (): Promise<AgentTransportRequest> => ({
+      url,
+      method: init.method ?? "GET",
+      headers: await makeHeaders(),
+      ...(init.body !== undefined ? { body: init.body } : {}),
+      ...(init.signal ? { signal: init.signal } : {}),
       ...(mergedCredentials !== undefined ? { credentials: mergedCredentials } : {})
-    };
+    });
 
     // 在获取请求头之前采样 refreshEpoch，确保并发延迟返回的旧 401 不会触发重复刷新
-    const requestEpoch = this.refreshEpoch;
-    let resp = await this.resolveFetch()(url, {
-      ...reqBase,
-      headers: await makeHeaders()
-    });
-    if (resp.status === 401 && this.onUnauthorized) {
-      await resp.body?.cancel().catch(() => undefined);
+    const requestEpoch = this.refresher?.epoch ?? 0;
+    let resp = await this.port.send(await buildRequest());
+    if (this.refresher && (await this.isUnauthorized(resp))) {
+      await Promise.resolve(resp.cancel?.()).catch(() => undefined);
       if (init.signal?.aborted) {
         const abortErr = new Error("请求在令牌刷新前已中止");
         abortErr.name = "AbortError";
         throw abortErr;
       }
       try {
-        await this.runUnauthorizedRefresh(requestEpoch);
+        await this.refresher.refresh(requestEpoch);
       } catch (err) {
         throw new AgentClientError(
           "UNAUTHORIZED_REFRESH_FAILED",
           `令牌刷新失败: ${err instanceof Error ? err.message : String(err)}`,
-          { status: 401, retryable: false, cause: err }
+          { status: resp.status || 401, retryable: false, cause: err }
         );
       }
       if (init.signal?.aborted) {
@@ -195,12 +130,38 @@ export class AgentHttpTransport {
         abortErr.name = "AbortError";
         throw abortErr;
       }
-      resp = await this.resolveFetch()(url, {
-        ...reqBase,
-        headers: await makeHeaders()
+      resp = await this.port.send(await buildRequest());
+    }
+    return resp;
+  }
+
+  /**
+   * 发送受鉴权请求并校验 HTTP 成功态，返回平台无关 `AgentTransportResponse`。
+   */
+  async sendAuthedTransportRequest(
+    pathname: string,
+    init: RequestInit = {},
+    defaultHeaders: Record<string, string> = {}
+  ): Promise<AgentTransportResponse> {
+    const resp = await this.fetchTransportWithAuthRetry(pathname, init, defaultHeaders);
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => "");
+      const parsed = this.parseError(text, resp.status, resp.headers.get("x-error-code"));
+      throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
+        status: resp.status,
+        retryable: parsed.retryable
       });
     }
     return resp;
+  }
+
+  async fetchWithAuthRetry(
+    pathname: string,
+    init: RequestInit = {},
+    defaultHeaders: Record<string, string> = {}
+  ): Promise<Response> {
+    const resp = await this.fetchTransportWithAuthRetry(pathname, init, defaultHeaders);
+    return resp.rawResponse ?? (resp as unknown as Response);
   }
 
   async sendAuthedRequest(
@@ -208,16 +169,8 @@ export class AgentHttpTransport {
     init: RequestInit = {},
     defaultHeaders: Record<string, string> = {}
   ): Promise<Response> {
-    const resp = await this.fetchWithAuthRetry(pathname, init, defaultHeaders);
-    if (!resp.ok) {
-      const text = await resp.text().catch(() => "");
-      const parsed = parseEnvelopeError(text, resp.status, resp.headers.get("x-error-code"));
-      throw new AgentClientError(parsed.code || "HTTP_ERROR", parsed.message, {
-        status: resp.status,
-        retryable: parsed.retryable
-      });
-    }
-    return resp;
+    const resp = await this.sendAuthedTransportRequest(pathname, init, defaultHeaders);
+    return resp.rawResponse ?? (resp as unknown as Response);
   }
 
   async requestJson<T>(pathname: string, init: RequestInit = {}): Promise<T> {
@@ -231,7 +184,7 @@ export class AgentHttpTransport {
       (typeof ReadableStream !== "undefined" && init.body instanceof ReadableStream);
     const defaultHeaders: Record<string, string> =
       init.body !== undefined && !isNonJsonBody ? { "Content-Type": "application/json" } : {};
-    const resp = await this.sendAuthedRequest(pathname, init, defaultHeaders);
+    const resp = await this.sendAuthedTransportRequest(pathname, init, defaultHeaders);
     if (resp.status === 204 || resp.status === 205) {
       return undefined as T;
     }
@@ -249,11 +202,12 @@ export class AgentHttpTransport {
         { status: resp.status, retryable: false, cause: err }
       );
     }
-    return (this.unwrapResponse ? this.unwrapResponse(raw, resp) : raw) as T;
+    const callbackResp = resp.rawResponse ?? (resp as unknown as Response);
+    return (this.unwrapResponse ? this.unwrapResponse(raw, callbackResp) : raw) as T;
   }
 
   async requestBlob(pathname: string, init: RequestInit = {}): Promise<Blob> {
-    const resp = await this.sendAuthedRequest(pathname, init);
+    const resp = await this.sendAuthedTransportRequest(pathname, init);
     return resp.blob();
   }
 }

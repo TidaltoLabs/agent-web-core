@@ -4,6 +4,11 @@ import type {
   HitlResolution
 } from "@tidaltolabs/agent-protocol";
 import type { SeqCheckpointStore } from "./seq-store.js";
+import type {
+  AgentTransportPort,
+  AgentTransportResponse,
+  EnvelopeErrorParser
+} from "./transport-port.js";
 
 export type JsonRecord = Record<string, unknown>;
 export type { HitlAction, HitlResolution };
@@ -154,6 +159,12 @@ export interface AgentClientEndpoints {
 export interface AgentClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** 平台无关传输端口（优先级高于 `fetchImpl`；传入后不再要求宿主存在全局 `fetch`）。 */
+  transport?: AgentTransportPort;
+  /** 可外置的未授权响应判定钩子（默认 `res.status === 401`）。 */
+  isUnauthorized?: (response: AgentTransportResponse) => boolean | Promise<boolean>;
+  /** 可外置的错误体解析钩子（默认兼容 `{ code, message }` / `detail` 信封）。 */
+  parseError?: EnvelopeErrorParser;
   getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   onUnauthorized?: () => Promise<void> | void;
   /** 全局 fetch credentials 策略（如 "include" / "same-origin"），并在断线续流请求中自动透传 */

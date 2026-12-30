@@ -155,7 +155,8 @@ describe("V1.4.1 · F6 buildEvolveNarrativeFacts 纯数据结构摘要构建器"
           reasoningRatioBasis: null,
           highReasoningShare: false,
           costUsd: null
-        }
+        },
+        durationMs: null
       });
     }
   });

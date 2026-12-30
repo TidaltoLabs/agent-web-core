@@ -1,11 +1,12 @@
 import type {
-  AgentClient,
   ConversationSummary,
   HitlResolution,
   StreamReconnectEvent
 } from "@tidaltolabs/agent-client";
 import type { SseEventFrame } from "@tidaltolabs/agent-protocol";
+import type { ConversationSessionClientPort } from "./client-ports.js";
 import type { SessionTurnItem } from "./conversation-hydrate.js";
+import type { FrameBatcherOptions } from "./frame-batcher.js";
 import type { TaskBoardController } from "./task-board.js";
 import type { TurnViewState } from "./turn-reducer.js";
 
@@ -56,10 +57,13 @@ export const DEFAULT_SESSION_MESSAGES: Required<ConversationSessionMessages> = {
  * 构造 `ConversationSessionController` 的配置选项。
  */
 export interface ConversationSessionOptions {
-  client: AgentClient;
+  /** 最小结构化会话客户端接口（100% 兼容 `AgentClient` 实例）。 */
+  client: ConversationSessionClientPort;
   defaultMode?: string;
   taskBoard?: TaskBoardController;
   batchFrames?: boolean;
+  /** 可选合帧器配置（在 `batchFrames: true` 时透传至 `createFrameBatcher`）。 */
+  readonly frameBatcherOptions?: FrameBatcherOptions;
   /** 服务端是否启用会话持久化查询端点（默认 `true`；设为 `false` 时流结束后跳过 `getConversationDetail` 并保留流式结果）。 */
   conversationsEnabled?: boolean;
   /** 可选默认文案覆写表（多语言宿主可按需覆盖取消原因与 HITL 兜底文案）。 */

@@ -1,5 +1,4 @@
 import type {
-  AgentClient,
   ConversationDetailParams,
   ConversationSummary,
   CreateConversationRequest,
@@ -7,6 +6,7 @@ import type {
   StreamReconnectEvent
 } from "@tidaltolabs/agent-client";
 import type { CanonicalMessage, SseEventFrame } from "@tidaltolabs/agent-protocol";
+import type { ConversationSessionClientPort } from "./client-ports.js";
 import {
   findLatestAssistantTurnView,
   isAbortError,
@@ -34,7 +34,7 @@ import {
   type ResumeIfActiveOptions,
   type SendMessageOptions
 } from "./conversation-session-types.js";
-import { createFrameBatcher, type FrameBatcher } from "./frame-batcher.js";
+import { createFrameBatcher, type FrameBatcher, type FrameBatcherOptions } from "./frame-batcher.js";
 import type { TaskBoardController } from "./task-board.js";
 import { TurnController, type SubscribeOptions } from "./turn-controller.js";
 import { reduceTurnFrame, type TurnViewState } from "./turn-reducer.js";
@@ -56,9 +56,10 @@ export type {
  * 消息发送、HITL 提交与中止（含 `startTurn` 在途取消防孤儿 Run 竞态保护）。
  */
 export class ConversationSessionController {
-  private readonly client: AgentClient;
+  private readonly client: ConversationSessionClientPort;
   private readonly taskBoard?: TaskBoardController;
   private readonly batchFrames: boolean;
+  private readonly frameBatcherOptions?: FrameBatcherOptions;
   private conversationsEnabled: boolean;
   private readonly messages: Required<ConversationSessionMessages>;
   private readonly externalOnFrame?: (frame: SseEventFrame, state: TurnViewState) => void;
@@ -83,6 +84,7 @@ export class ConversationSessionController {
     this.client = options.client;
     this.taskBoard = options.taskBoard;
     this.batchFrames = options.batchFrames ?? false;
+    this.frameBatcherOptions = options.frameBatcherOptions;
     this.conversationsEnabled = options.conversationsEnabled ?? true;
     this.messages = {
       cancelReason: options.messages?.cancelReason ?? DEFAULT_SESSION_MESSAGES.cancelReason,
@@ -273,7 +275,7 @@ export class ConversationSessionController {
       if (!this.batcher) {
         this.batcher = createFrameBatcher((batch) => {
           if (!this.disposed) this.turnController.applyFrames(batch);
-        });
+        }, this.frameBatcherOptions);
       }
       this.latestReducedTurn = reduceTurnFrame(this.latestReducedTurn, frame);
       this.batcher.push(frame);

@@ -1,11 +1,11 @@
 import type {
-  AgentClient,
   ConversationDetailParams,
   ConversationSummary,
   StartTurnRequest,
   StreamReconnectEvent
 } from "@tidaltolabs/agent-client";
 import type { CanonicalMessage, SseEventFrame } from "@tidaltolabs/agent-protocol";
+import type { ConversationSessionClientPort } from "./client-ports.js";
 import {
   isAbortError,
   normalizeConversationTurns,
@@ -25,7 +25,7 @@ import { createInitialTurnState } from "./turn-reducer.js";
  * 供会话流式编排子模块回调 `ConversationSessionController` 的内部宿主契约。
  */
 export interface ConversationSessionStreamHost {
-  readonly client: AgentClient;
+  readonly client: ConversationSessionClientPort;
   readonly taskBoard?: TaskBoardController;
   readonly turnController: TurnController;
   readonly externalOnReconnect?: (info: StreamReconnectEvent) => void;
@@ -164,7 +164,7 @@ export async function executeResumeIfActive(
   const wasActive =
     curState.streaming ||
     curState.activeRunId !== null ||
-    host.client.seqStore.getConversationRun(targetCid) !== null;
+    (await host.client.seqStore.getConversationRun(targetCid)) !== null;
   const epoch = host.nextOpEpoch();
   host.cancelStreamHandle();
   const ac = new AbortController();
@@ -179,7 +179,7 @@ export async function executeResumeIfActive(
     }
     const targetRunId = active.activeRunId;
     if (!targetRunId) {
-      host.client.seqStore.clearConversationRun(targetCid);
+      await host.client.seqStore.clearConversationRun(targetCid);
       if (wasActive && targetCid === host.getState().currentConversationUid) {
         if (!host.isConversationsEnabled()) {
           host.finishStreamWithoutDetail(ac, targetCid);

@@ -110,34 +110,59 @@ export function parseRawSseFrame(raw: RawSseFrame): SseEventFrame {
   }
 }
 
+function isReadableStream(
+  body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array | string>
+): body is ReadableStream<Uint8Array> {
+  return (
+    body !== null &&
+    typeof body === "object" &&
+    typeof (body as ReadableStream<Uint8Array>).getReader === "function"
+  );
+}
+
 /**
- * 增量解码二进制 SSE 响应流，按事件边界切分并解析为强类型 SseEventFrame。
+ * 增量解码二进制或文本 SSE 响应流，按事件边界切分并解析为强类型 SseEventFrame。
+ * 同时兼容 WHATWG `ReadableStream<Uint8Array>` 与平台无关 `AsyncIterable<Uint8Array | string>`，
  * 自动处理多字节 UTF-8 字符及单帧跨越多 chunk 到达、`\r\n`/纯 `\r` 行尾与注释心跳。
  *
- * @param body - Fetch 响应体字节流
+ * @param body - Fetch `ReadableStream<Uint8Array>` 或任意 `AsyncIterable<Uint8Array | string>`
  * @param signal - 可选中止信号
  * @param options - 可选读取配置（含 `maxBufferBytes` 缓冲区上限）
  * @returns 异步迭代产出的强类型 SSE 事件帧
  */
 export async function* readSseStream(
-  body: ReadableStream<Uint8Array>,
+  body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array | string>,
   signal?: AbortSignal,
   options?: ReadSseStreamOptions
 ): AsyncGenerator<SseEventFrame, void, void> {
-  const reader = body.getReader();
   const decoder = new TextDecoder("utf-8");
   const maxBufferBytes = options?.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
   const enforceLimit = Number.isFinite(maxBufferBytes) && maxBufferBytes > 0;
   const encoder = enforceLimit ? new TextEncoder() : null;
   let buffer = "";
   let bufferBytes = 0;
+
+  const reader = isReadableStream(body) ? body.getReader() : null;
+  const asyncIter = reader ? null : body[Symbol.asyncIterator]();
+
+  const cancelSource = (): void => {
+    if (reader) {
+      void reader.cancel().catch(() => undefined);
+    } else if (asyncIter?.return) {
+      void asyncIter.return().catch(() => undefined);
+    }
+  };
   const onAbort = () => {
-    void reader.cancel().catch(() => undefined);
+    cancelSource();
   };
   if (signal) {
     if (signal.aborted) {
       try {
-        await reader.cancel();
+        if (reader) {
+          await reader.cancel();
+        } else if (asyncIter?.return) {
+          await asyncIter.return();
+        }
       } catch {
         // 忽略已关闭流的 cancel 异常
       }
@@ -151,20 +176,59 @@ export async function* readSseStream(
       if (signal?.aborted) {
         return;
       }
-      const { value, done } = await reader.read();
+      let value: Uint8Array | string | undefined;
+      let done = false;
+      if (reader) {
+        const res = await reader.read();
+        value = res.value;
+        done = res.done;
+      } else {
+        const res = await asyncIter!.next();
+        value = res.value;
+        done = Boolean(res.done);
+      }
       if (done || signal?.aborted) {
         break;
       }
-      bufferBytes += value.byteLength;
-      // 若当前字节块无任何换行符且累计已超上限，在解码与正则替换前即刻熔断以防大内存分配
-      if (enforceLimit && bufferBytes > maxBufferBytes && !containsLineBreakByte(value)) {
-        throw new AgentClientError(
-          "SSE_BUFFER_OVERFLOW",
-          `SSE 缓冲区超过上限(${maxBufferBytes} 字节)，中止读取以防内存溢出`,
-          { retryable: false }
-        );
+      if (value === undefined) {
+        continue;
       }
-      buffer += decoder.decode(value, { stream: true });
+      if (typeof value === "string") {
+        const chunkBytes = encoder ? encoder.encode(value).byteLength : value.length;
+        bufferBytes += chunkBytes;
+        if (
+          enforceLimit &&
+          bufferBytes > maxBufferBytes &&
+          !value.includes("\n") &&
+          !value.includes("\r")
+        ) {
+          throw new AgentClientError(
+            "SSE_BUFFER_OVERFLOW",
+            `SSE 缓冲区超过上限(${maxBufferBytes} 字节)，中止读取以防内存溢出`,
+            { retryable: false }
+          );
+        }
+        buffer += value;
+      } else {
+        const bytes =
+          value instanceof Uint8Array
+            ? value
+            : new Uint8Array(
+                (value as ArrayBufferView).buffer,
+                (value as ArrayBufferView).byteOffset,
+                (value as ArrayBufferView).byteLength
+              );
+        bufferBytes += bytes.byteLength;
+        // 若当前字节块无任何换行符且累计已超上限，在解码与正则替换前即刻熔断以防大内存分配
+        if (enforceLimit && bufferBytes > maxBufferBytes && !containsLineBreakByte(bytes)) {
+          throw new AgentClientError(
+            "SSE_BUFFER_OVERFLOW",
+            `SSE 缓冲区超过上限(${maxBufferBytes} 字节)，中止读取以防内存溢出`,
+            { retryable: false }
+          );
+        }
+        buffer += decoder.decode(bytes, { stream: true });
+      }
       const prevBufferLen = buffer.length;
       const { frames, rest } = drainSseBuffer(buffer);
       buffer = rest;
@@ -204,7 +268,11 @@ export async function* readSseStream(
   } finally {
     signal?.removeEventListener("abort", onAbort);
     try {
-      await reader.cancel();
+      if (reader) {
+        await reader.cancel();
+      } else if (asyncIter?.return) {
+        await asyncIter.return();
+      }
     } catch {
       // 忽略已关闭流的 cancel 异常
     }

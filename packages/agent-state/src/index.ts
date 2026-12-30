@@ -19,6 +19,7 @@ export {
 } from "./checkpoint-series.js";
 export {
   flattenThreeSetDiagnostics,
+  mergeEvalReportDiagnostics,
   parseEvalReportDiagnostics,
   parseEvolveReplayStats,
   parseEvolveRunDiagnostics,
@@ -131,4 +132,9 @@ export {
   toMutableEvidenceTable,
   type DeepMutable
 } from "./turn-clone.js";
+export type {
+  ConversationSessionClientPort,
+  TaskBoardClientPort,
+  TurnClientPort
+} from "./client-ports.js";
 export type { HitlAction, HitlResolution, TransitionRecord, TurnPhase } from "@tidaltolabs/agent-protocol";

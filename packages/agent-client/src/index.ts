@@ -84,3 +84,19 @@ export {
   type RawSseFrame,
   type ReadSseStreamOptions
 } from "./sse-reader.js";
+export {
+  FetchAgentTransport,
+  adaptTransportPortToEvolveAdmin,
+  createCustomTransport,
+  isAgentTransportPort,
+  withUnauthorizedSingleFlight,
+  type AgentTransportHeaders,
+  type AgentTransportPort,
+  type AgentTransportRequest,
+  type AgentTransportResponse,
+  type CustomTransportAdapter,
+  type CustomTransportRawResponse,
+  type EnvelopeErrorParser,
+  type FetchAgentTransportOptions,
+  type UnauthorizedMiddlewareOptions
+} from "./transport-port.js";

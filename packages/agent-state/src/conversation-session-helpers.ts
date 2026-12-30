@@ -1,8 +1,8 @@
 import type {
-  AgentClient,
   ConversationDetailParams,
   ConversationDetailResponse
 } from "@tidaltolabs/agent-client";
+import type { ConversationSessionClientPort } from "./client-ports.js";
 import type { SessionTurnItem } from "./conversation-hydrate.js";
 import { isNotFoundHttpError } from "./conversation-session-types.js";
 import type { TurnViewState } from "./turn-reducer.js";
@@ -95,7 +95,7 @@ export function appendLocalAssistantTurnIfNeeded(
  * 拉取会话详情并对 404 Not Found 做统一优雅降级（返回 `null` 表示应保留本地流式归约态）。
  */
 export async function fetchDetailOrFallbackOnNotFound(
-  client: AgentClient,
+  client: Pick<ConversationSessionClientPort, "getConversationDetail">,
   conversationUid: string,
   params?: ConversationDetailParams
 ): Promise<ConversationDetailResponse | null> {

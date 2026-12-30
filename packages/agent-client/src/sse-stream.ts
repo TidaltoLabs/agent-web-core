@@ -4,6 +4,7 @@ import { AgentClientError, SseStreamInterruptedError } from "./errors.js";
 import { isAbortError, parseEnvelopeError, type AgentHttpTransport } from "./http-transport.js";
 import type { SeqCheckpointStore } from "./seq-store.js";
 import { readSseStream } from "./sse-reader.js";
+import type { AgentTransportResponse } from "./transport-port.js";
 
 const TERMINAL_EVENT_SET = new Set(["done", "error"]);
 const DEFAULT_MAX_TOTAL_RECONNECTS = 20;
@@ -88,7 +89,7 @@ export class SseStreamRunner {
   ) {}
 
   private async consumeSseResponse(
-    resp: Response,
+    resp: AgentTransportResponse,
     state: StreamCursorState,
     options: StreamRunOptions
   ): Promise<number> {
@@ -102,13 +103,14 @@ export class SseStreamRunner {
         retryable: parsed.retryable
       });
     }
-    if (!resp.body) {
+    const sseSource = typeof resp.stream === "function" ? resp.stream() : (resp.body ?? null);
+    if (!sseSource) {
       throw new AgentClientError("STREAM_EMPTY_BODY", "流响应体为空", { retryable: true });
     }
 
     let sawTerminal = false;
     const iter = readSseStream(
-      resp.body,
+      sseSource,
       options.signal,
       this.policy.maxBufferBytes !== undefined ? { maxBufferBytes: this.policy.maxBufferBytes } : undefined
     )[Symbol.asyncIterator]();
@@ -164,12 +166,12 @@ export class SseStreamRunner {
         if (TERMINAL_EVENT_SET.has(frame.event)) {
           sawTerminal = true;
           if (state.runId) {
-            this.seqStore.clearRunCheckpoint(state.runId);
+            await this.seqStore.clearRunCheckpoint(state.runId);
           }
           return state.cursor;
         }
         if (state.runId) {
-          this.seqStore.saveRunCheckpoint({
+          await this.seqStore.saveRunCheckpoint({
             conversationUid: state.conversationUid,
             runId: state.runId,
             lastSeq: state.cursor,
@@ -180,7 +182,7 @@ export class SseStreamRunner {
     } finally {
       await iter.return?.().catch(() => undefined);
       if (!sawTerminal) {
-        this.seqStore.flush?.();
+        await this.seqStore.flush?.();
       }
     }
 
@@ -204,7 +206,7 @@ export class SseStreamRunner {
       cursor: options.afterSeq ?? 0
     };
     const effectiveCredentials = init.credentials ?? this.transport.credentials;
-    const resp = await this.transport.fetchWithAuthRetry(
+    const resp = await this.transport.fetchTransportWithAuthRetry(
       pathname,
       { ...init, signal: options.signal },
       { Accept: "text/event-stream" }
@@ -255,7 +257,7 @@ export class SseStreamRunner {
     credentials?: RequestCredentials,
     initialTotalReconnects = initialAttempt
   ): Promise<number> {
-    const existing = this.seqStore.getRunCheckpoint(runId);
+    const existing = await this.seqStore.getRunCheckpoint(runId);
     const state: StreamCursorState = {
       runId,
       conversationUid: options.conversationUid ?? existing?.conversationUid,
@@ -272,7 +274,7 @@ export class SseStreamRunner {
 
       const cursorBefore = state.cursor;
       try {
-        const resp = await this.transport.fetchWithAuthRetry(
+        const resp = await this.transport.fetchTransportWithAuthRetry(
           this.endpoints.streamRun(runId, state.cursor),
           {
             method: "GET",

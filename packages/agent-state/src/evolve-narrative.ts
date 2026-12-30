@@ -101,6 +101,8 @@ export interface EvolveNarrativeFacts {
   readonly totalFailureCount: number;
   readonly replaySafety: EvolveNarrativeReplaySafety;
   readonly tokenUsage: EvolveNarrativeTokenUsage;
+  /** 从 `runView.startedAt` 与 `runView.finishedAt` 计算的演进总耗时毫秒数（缺失或非法时严格为 `null`）。 */
+  readonly durationMs: number | null;
 }
 
 /**
@@ -516,6 +518,24 @@ function buildTokenUsage(
   };
 }
 
+function computeDurationMs(startedAt: unknown, finishedAt: unknown): number | null {
+  if (typeof startedAt !== "string" || typeof finishedAt !== "string") {
+    return null;
+  }
+  const s = startedAt.trim();
+  const f = finishedAt.trim();
+  if (!s || !f) {
+    return null;
+  }
+  const startedMs = Date.parse(s);
+  const finishedMs = Date.parse(f);
+  if (!Number.isFinite(startedMs) || !Number.isFinite(finishedMs) || finishedMs < startedMs) {
+    return null;
+  }
+  const elapsed = Math.round(finishedMs - startedMs);
+  return elapsed === 0 ? 0 : elapsed;
+}
+
 /**
  * 纯函数：从 `EvolveRunDiagnosticsView` 或 `EvalReportDiagnosticsView` 构建纯结构化演进摘要事实。
  * 严禁包含任何硬编码 UI 中英文文案；严格区分 `null` 与 `0`，并对非法阈值、非有限数、负数与原型污染键安全防御。
@@ -547,7 +567,8 @@ export function buildEvolveNarrativeFacts(
       topFailures: [],
       totalFailureCount: 0,
       replaySafety: buildReplaySafety(null),
-      tokenUsage: buildTokenUsage(null, null, null, highReasoningThreshold)
+      tokenUsage: buildTokenUsage(null, null, null, highReasoningThreshold),
+      durationMs: null
     };
   }
 
@@ -652,6 +673,7 @@ export function buildEvolveNarrativeFacts(
       costUsdSource,
       tokenBreakdownSource,
       highReasoningThreshold
-    )
+    ),
+    durationMs: runView ? computeDurationMs(runView.startedAt, runView.finishedAt) : null
   };
 }

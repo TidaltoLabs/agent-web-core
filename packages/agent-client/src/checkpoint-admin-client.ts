@@ -31,6 +31,12 @@ import {
 } from "./endpoints.js";
 import { AgentClientError } from "./errors.js";
 import { parseEnvelopeError } from "./http-transport.js";
+import {
+  adaptTransportPortToEvolveAdmin,
+  decodeUtf8Bytes,
+  isAgentTransportPort,
+  type AgentTransportPort
+} from "./transport-port.js";
 
 /**
  * Checkpoint 管理与演进可观测独立客户端可覆写的端点子集。
@@ -52,8 +58,8 @@ export type CheckpointAdminEndpoints = Pick<
  * 轻量独立 `CheckpointAdminClient` 构造选项。
  */
 export interface CheckpointAdminClientOptions {
-  /** 最小传输适配器（仅需 `requestJson` + `requestRaw`），兼容企业宿主自有 Axios/Fetch 单例。 */
-  readonly transport: EvolveAdminTransport;
+  /** 传输适配器：同时兼容平台无关 `AgentTransportPort` 与最小 `EvolveAdminTransport`（可与 `AgentClient` 共享同一实例）。 */
+  readonly transport: AgentTransportPort | EvolveAdminTransport;
   /** 可选企业响应信封解包钩子；配置后会通过 `requestRaw` 拿到响应对象后解析并解包（允许抛 `AgentClientError`）。 */
   unwrapResponse?(raw: unknown, response: Response | EvolveAdminRawResponse): unknown;
   /** 可选的管理端点路径覆写表。 */
@@ -219,85 +225,6 @@ function normalizeInspectionQuery(
     sections: sections || undefined,
     maxBytes: params.maxBytes
   };
-}
-
-/**
- * 安全解码 UTF-8 字节数组：优先使用 `globalThis.TextDecoder`，
- * 宿主缺失 `TextDecoder` 时使用纯 JS RFC 3629 解码兜底（含多字节字符、代理对、非法序列替换与可选 BOM 剥离）。
- */
-function decodeUtf8Bytes(bytes: Uint8Array): string {
-  if (typeof globalThis.TextDecoder === "function") {
-    return new globalThis.TextDecoder("utf-8").decode(bytes);
-  }
-  let i = 0;
-  // 与 TextDecoder("utf-8") 默认 ignoreBOM: false 对齐，剥离首部 UTF-8 BOM
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    i = 3;
-  }
-  let out = "";
-  while (i < bytes.length) {
-    const b0 = bytes[i]!;
-    if (b0 < 0x80) {
-      out += String.fromCharCode(b0);
-      i += 1;
-    } else if (b0 >= 0xc2 && b0 <= 0xdf) {
-      if (i + 1 < bytes.length) {
-        const b1 = bytes[i + 1]!;
-        if ((b1 & 0xc0) === 0x80) {
-          out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
-          i += 2;
-          continue;
-        }
-      }
-      out += "\uFFFD";
-      i += 1;
-    } else if (b0 >= 0xe0 && b0 <= 0xef) {
-      if (i + 2 < bytes.length) {
-        const b1 = bytes[i + 1]!;
-        const b2 = bytes[i + 2]!;
-        const validB1 =
-          b0 === 0xe0
-            ? b1 >= 0xa0 && b1 <= 0xbf
-            : b0 === 0xed
-              ? b1 >= 0x80 && b1 <= 0x9f
-              : (b1 & 0xc0) === 0x80;
-        if (validB1 && (b2 & 0xc0) === 0x80) {
-          const cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f);
-          out += String.fromCharCode(cp);
-          i += 3;
-          continue;
-        }
-      }
-      out += "\uFFFD";
-      i += 1;
-    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
-      if (i + 3 < bytes.length) {
-        const b1 = bytes[i + 1]!;
-        const b2 = bytes[i + 2]!;
-        const b3 = bytes[i + 3]!;
-        const validB1 =
-          b0 === 0xf0
-            ? b1 >= 0x90 && b1 <= 0xbf
-            : b0 === 0xf4
-              ? b1 >= 0x80 && b1 <= 0x8f
-              : (b1 & 0xc0) === 0x80;
-        if (validB1 && (b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
-          const cp =
-            ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
-          const shifted = cp - 0x10000;
-          out += String.fromCharCode(0xd800 + (shifted >> 10), 0xdc00 + (shifted & 0x3ff));
-          i += 4;
-          continue;
-        }
-      }
-      out += "\uFFFD";
-      i += 1;
-    } else {
-      out += "\uFFFD";
-      i += 1;
-    }
-  }
-  return out;
 }
 
 function normalizeHeaderValue(raw: unknown): string | null {
@@ -488,7 +415,9 @@ export class CheckpointAdminClient {
   private readonly endpoints: CheckpointAdminEndpoints;
 
   constructor(options: CheckpointAdminClientOptions) {
-    this.transport = options.transport;
+    this.transport = isAgentTransportPort(options.transport)
+      ? adaptTransportPortToEvolveAdmin(options.transport)
+      : options.transport;
     this.unwrapResponse = options.unwrapResponse;
     this.endpoints = buildDefaultAdminEndpoints(options.endpoints);
   }

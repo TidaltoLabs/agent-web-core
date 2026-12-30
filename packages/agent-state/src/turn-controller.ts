@@ -1,4 +1,5 @@
-import type { AgentClient, HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
+import type { HitlResolution, StreamRunOptions } from "@tidaltolabs/agent-client";
+import type { TurnClientPort } from "./client-ports.js";
 import {
   TERMINAL_TURN_PHASES,
   type HitlAction,
@@ -232,7 +233,7 @@ export class TurnController {
    * 驱动指定 runId 的流式订阅，实时将增量帧归约进状态并保留断点续流能力。
    */
   async runStream(
-    client: AgentClient,
+    client: TurnClientPort,
     runId: string,
     options: Omit<StreamRunOptions, "onFrame"> = {}
   ): Promise<number> {
@@ -248,7 +249,7 @@ export class TurnController {
    * 页面加载或重新激活会话时探测活跃 run 并自动续流归约；内存空态冷启动时强制从 afterSeq=0 完整回放。
    */
   async resumeIfActive(
-    client: AgentClient,
+    client: TurnClientPort,
     conversationUid: string,
     options: Omit<StreamRunOptions, "conversationUid" | "onFrame"> = {}
   ): Promise<string | null> {

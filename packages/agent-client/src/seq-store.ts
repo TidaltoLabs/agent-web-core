@@ -32,13 +32,13 @@ export interface SessionStorageSeqStoreOptions extends MemorySeqStoreOptions {
 }
 
 export interface SeqCheckpointStore {
-  getRunCheckpoint(runId: string): RunCheckpoint | null;
-  saveRunCheckpoint(checkpoint: RunCheckpoint): void;
-  clearRunCheckpoint(runId: string): void;
-  getConversationRun(conversationUid: string): RunCheckpoint | null;
-  clearConversationRun(conversationUid: string): void;
-  flush?(): void;
-  dispose?(): void;
+  getRunCheckpoint(runId: string): RunCheckpoint | null | Promise<RunCheckpoint | null>;
+  saveRunCheckpoint(checkpoint: RunCheckpoint): void | Promise<void>;
+  clearRunCheckpoint(runId: string): void | Promise<void>;
+  getConversationRun(conversationUid: string): RunCheckpoint | null | Promise<RunCheckpoint | null>;
+  clearConversationRun(conversationUid: string): void | Promise<void>;
+  flush?(): void | Promise<void>;
+  dispose?(): void | Promise<void>;
 }
 
 interface PersistedEntry extends RunCheckpoint {

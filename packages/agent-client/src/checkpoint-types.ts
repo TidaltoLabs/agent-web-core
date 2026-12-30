@@ -192,6 +192,8 @@ export interface CheckpointRecord {
   readonly reviewedBy?: string | null;
   readonly reviewedByName?: string | null;
   readonly reviewedAt?: string | null;
+  readonly epochCompatible?: boolean | null;
+  readonly staleEpoch?: boolean | null;
   readonly createdAt?: string | null;
   readonly [key: string]: unknown;
 }
@@ -227,6 +229,8 @@ export interface CheckpointDetailResponse {
   readonly archiveSha256?: string | null;
   readonly surfaceFileCount: number;
   readonly patchCount: number;
+  readonly epochCompatible?: boolean | null;
+  readonly staleEpoch?: boolean | null;
   readonly [key: string]: unknown;
 }
 
@@ -366,6 +370,8 @@ export interface RuntimeRoutingPolicy {
   readonly canaryRules?: readonly CanaryRoutingRule[];
   readonly updatedBy?: string | null;
   readonly updatedAt?: string | null;
+  readonly epochCompatible?: boolean | null;
+  readonly staleEpoch?: boolean | null;
   readonly [key: string]: unknown;
 }
 
@@ -386,6 +392,8 @@ export interface UpdateRoutingRequest {
   readonly activeCheckpointId: string;
   readonly canaryRules?: readonly CanaryRoutingRule[];
   readonly updatedBy?: string;
+  readonly forceOverride?: boolean;
+  readonly reason?: string;
 }
 
 /**

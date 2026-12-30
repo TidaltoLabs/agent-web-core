@@ -19,6 +19,10 @@ export interface EvolveDiagnosticsParseOptions {
   readonly acceptSnakeCase?: boolean;
   /** 仅在缺少显式 `overfitSuspected` 标志时使用的单点 `diag - holdout` 过拟合阈值（默认 `0.15`）。 */
   readonly overfitGapThreshold?: number;
+  /** 可选互补回落摘要对象（如 DB 汇总 `evalSummary`）；按字段级非空优先合并。 */
+  readonly fallbackSummary?: unknown;
+  /** 可选表面文件列表；当合并后 `promptChars` 仍为 `null` 时累加合法字符串 `content.length`。 */
+  readonly surfaceFiles?: readonly { readonly path?: string; readonly content?: string }[] | null;
 }
 
 /**
@@ -565,41 +569,38 @@ function resolveWithFallback<T>(
   return fallback;
 }
 
-/**
- * 统一解析 `eval_report.json` / `evalSummary`：
- * 涵盖 `baseline`、候选摘要（严格按 `bestCandidate` -> `best_candidate` -> `candidate` 优先级）、
- * `outcomes`、`tokenBreakdown`、`replayStats` 与各集 `failureBreakdown` / `sampleNotes`。
- */
-export function parseEvalReportDiagnostics(
-  raw: unknown,
-  options: EvolveDiagnosticsParseOptions = {}
+function createEmptyEvalReportDiagnostics(
+  options: EvolveDiagnosticsParseOptions
+): EvalReportDiagnosticsView {
+  return {
+    diagScore: null,
+    regressionScore: null,
+    holdoutScore: null,
+    toolErrorRate: null,
+    avgSteps: null,
+    promptChars: null,
+    tokensUsed: null,
+    costUsd: null,
+    gatePassed: null,
+    gateVerdict: null,
+    overfitSuspected: null,
+    baseline: null,
+    candidate: null,
+    candidateSource: null,
+    diag: null,
+    regression: null,
+    holdout: null,
+    outcomes: [],
+    tokenBreakdown: parseEvolveTokenBreakdown(null, options),
+    replayStats: null
+  };
+}
+
+function parseSingleEvalReportDiagnostics(
+  raw: Readonly<Record<string, unknown>>,
+  options: EvolveDiagnosticsParseOptions
 ): EvalReportDiagnosticsView {
   const acceptSnakeCase = options.acceptSnakeCase ?? true;
-  if (!isPlainRecord(raw)) {
-    return {
-      diagScore: null,
-      regressionScore: null,
-      holdoutScore: null,
-      toolErrorRate: null,
-      avgSteps: null,
-      promptChars: null,
-      tokensUsed: null,
-      costUsd: null,
-      gatePassed: null,
-      gateVerdict: null,
-      overfitSuspected: null,
-      baseline: null,
-      candidate: null,
-      candidateSource: null,
-      diag: null,
-      regression: null,
-      holdout: null,
-      outcomes: [],
-      tokenBreakdown: parseEvolveTokenBreakdown(null, options),
-      replayStats: null
-    };
-  }
-
   const baseline = parseEvalSnapshot(raw.baseline, acceptSnakeCase);
   const pickedCandidate = pickCandidateRaw(raw, acceptSnakeCase);
   const candidate = parseEvalSnapshot(pickedCandidate.value, acceptSnakeCase);
@@ -688,6 +689,135 @@ export function parseEvalReportDiagnostics(
       candidateReplay
     )
   };
+}
+
+function mergeEvalSnapshot(
+  primary: EvalSnapshotDiagnosticsView | null,
+  fallback: EvalSnapshotDiagnosticsView | null
+): EvalSnapshotDiagnosticsView | null {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  return {
+    diag: primary.diag ?? fallback.diag,
+    regression: primary.regression ?? fallback.regression,
+    holdout: primary.holdout ?? fallback.holdout,
+    toolErrorRate: primary.toolErrorRate ?? fallback.toolErrorRate,
+    avgSteps: primary.avgSteps ?? fallback.avgSteps,
+    costUsd: primary.costUsd ?? fallback.costUsd
+  };
+}
+
+function mergeEvalViews(
+  primary: EvalReportDiagnosticsView,
+  fallback: EvalReportDiagnosticsView
+): EvalReportDiagnosticsView {
+  return {
+    decision: primary.decision ?? fallback.decision ?? null,
+    diagScore: primary.diagScore ?? fallback.diagScore,
+    regressionScore: primary.regressionScore ?? fallback.regressionScore,
+    holdoutScore: primary.holdoutScore ?? fallback.holdoutScore,
+    toolErrorRate: primary.toolErrorRate ?? fallback.toolErrorRate,
+    avgSteps: primary.avgSteps ?? fallback.avgSteps,
+    promptChars: primary.promptChars ?? fallback.promptChars,
+    tokensUsed: primary.tokensUsed ?? fallback.tokensUsed,
+    costUsd: primary.costUsd ?? fallback.costUsd,
+    gatePassed: primary.gatePassed ?? fallback.gatePassed,
+    gateVerdict: primary.gateVerdict ?? fallback.gateVerdict,
+    overfitSuspected: primary.overfitSuspected ?? fallback.overfitSuspected,
+    baseline: mergeEvalSnapshot(primary.baseline, fallback.baseline),
+    candidate: mergeEvalSnapshot(primary.candidate, fallback.candidate),
+    candidateSource: primary.candidateSource ?? fallback.candidateSource,
+    diag: primary.diag ?? fallback.diag,
+    regression: primary.regression ?? fallback.regression,
+    holdout: primary.holdout ?? fallback.holdout,
+    outcomes: primary.outcomes.length > 0 ? primary.outcomes : fallback.outcomes,
+    tokenBreakdown: {
+      promptTokens: primary.tokenBreakdown.promptTokens ?? fallback.tokenBreakdown.promptTokens,
+      completionTokens:
+        primary.tokenBreakdown.completionTokens ?? fallback.tokenBreakdown.completionTokens,
+      cachedTokens: primary.tokenBreakdown.cachedTokens ?? fallback.tokenBreakdown.cachedTokens,
+      reasoningTokens:
+        primary.tokenBreakdown.reasoningTokens ?? fallback.tokenBreakdown.reasoningTokens
+    },
+    replayStats: primary.replayStats ?? fallback.replayStats
+  };
+}
+
+function computeSurfaceFilesPromptChars(
+  surfaceFiles: EvolveDiagnosticsParseOptions["surfaceFiles"]
+): number | null {
+  if (!Array.isArray(surfaceFiles)) {
+    return null;
+  }
+  let total = 0;
+  let hasValid = false;
+  for (const item of surfaceFiles) {
+    if (item && typeof item === "object" && typeof item.content === "string") {
+      total += item.content.length;
+      hasValid = true;
+    }
+  }
+  return hasValid ? total : null;
+}
+
+/**
+ * 统一解析 `eval_report.json` / `evalSummary`：
+ * 涵盖 `baseline`、候选摘要（严格按 `bestCandidate` -> `best_candidate` -> `candidate` 优先级）、
+ * `outcomes`、`tokenBreakdown`、`replayStats` 与各集 `failureBreakdown` / `sampleNotes`。
+ * 支持可选 `options.fallbackSummary` 字段级互补合并与 `options.surfaceFiles` 回落计算 `promptChars`。
+ */
+export function parseEvalReportDiagnostics(
+  raw: unknown,
+  options: EvolveDiagnosticsParseOptions = {}
+): EvalReportDiagnosticsView {
+  const baseOptions: EvolveDiagnosticsParseOptions = {
+    acceptSnakeCase: options.acceptSnakeCase,
+    overfitGapThreshold: options.overfitGapThreshold
+  };
+  const hasPrimary = isPlainRecord(raw);
+  const hasFallback = isPlainRecord(options.fallbackSummary);
+
+  let merged: EvalReportDiagnosticsView;
+  if (hasPrimary && hasFallback) {
+    merged = mergeEvalViews(
+      parseSingleEvalReportDiagnostics(raw, baseOptions),
+      parseSingleEvalReportDiagnostics(
+        options.fallbackSummary as Readonly<Record<string, unknown>>,
+        baseOptions
+      )
+    );
+  } else if (hasPrimary) {
+    merged = parseSingleEvalReportDiagnostics(raw, baseOptions);
+  } else if (hasFallback) {
+    merged = parseSingleEvalReportDiagnostics(
+      options.fallbackSummary as Readonly<Record<string, unknown>>,
+      baseOptions
+    );
+  } else {
+    merged = createEmptyEvalReportDiagnostics(baseOptions);
+  }
+
+  if (merged.promptChars === null && options.surfaceFiles) {
+    const computedPromptChars = computeSurfaceFilesPromptChars(options.surfaceFiles);
+    if (computedPromptChars !== null) {
+      merged = { ...merged, promptChars: computedPromptChars };
+    }
+  }
+  return merged;
+}
+
+/**
+ * 便捷函数：对 `evalReport` 与可选 `fallbackSummary` 执行字段级互补合并解析。
+ */
+export function mergeEvalReportDiagnostics(
+  evalReport: unknown,
+  fallbackSummary?: unknown,
+  options?: Omit<EvolveDiagnosticsParseOptions, "fallbackSummary">
+): EvalReportDiagnosticsView {
+  return parseEvalReportDiagnostics(evalReport, {
+    ...options,
+    fallbackSummary
+  });
 }
 
 /**

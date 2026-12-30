@@ -1,4 +1,4 @@
-import type { AgentClient } from "@tidaltolabs/agent-client";
+import type { TaskBoardClientPort } from "./client-ports.js";
 import {
   TERMINAL_TASK_STATUSES,
   mergeTaskRecord,
@@ -118,7 +118,7 @@ export class TaskBoardController {
   private consecutiveErrors = 0;
   private boundConversationUid: string | null = null;
   private autoRefreshCtx: {
-    client: AgentClient;
+    client: TaskBoardClientPort;
     conversationUid?: string;
     intervalMs: number;
     maxConsecutiveErrors: number;
@@ -259,7 +259,7 @@ export class TaskBoardController {
    * 同步服务端全量任务列表快照并覆盖本地账本。
    * 传入 `conversationUid === undefined` 时保留既有 `boundConversationUid`。
    */
-  async refresh(client: AgentClient, conversationUid?: string): Promise<void> {
+  async refresh(client: TaskBoardClientPort, conversationUid?: string): Promise<void> {
     if (this.disposed) return;
     const effectiveCid = conversationUid !== undefined ? conversationUid : this.boundConversationUid;
     const targetCid = effectiveCid ?? null;
@@ -484,7 +484,7 @@ export class TaskBoardController {
    * 注册任务看板周期自动轮询：存在进行中任务时按间隔拉取，归零后自动暂停并等待新任务重新唤醒。
    */
   startAutoRefresh(
-    client: AgentClient,
+    client: TaskBoardClientPort,
     options: { conversationUid?: string; intervalMs?: number; maxConsecutiveErrors?: number } = {}
   ): () => void {
     if (this.disposed) return () => undefined;
@@ -526,7 +526,7 @@ export class TaskBoardController {
     this.completedCallbacks.clear();
   }
 
-  async cancelTask(client: AgentClient, taskUid: string): Promise<boolean> {
+  async cancelTask(client: TaskBoardClientPort, taskUid: string): Promise<boolean> {
     if (this.disposed) return false;
     const res = await client.cancelTask(taskUid);
     if (this.disposed) return res.cancelled;

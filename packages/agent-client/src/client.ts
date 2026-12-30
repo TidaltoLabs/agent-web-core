@@ -152,7 +152,7 @@ export class AgentClient {
       body: JSON.stringify(req),
       signal: options?.signal
     });
-    this.seqStore.saveRunCheckpoint({
+    await this.seqStore.saveRunCheckpoint({
       conversationUid: res.conversationUid,
       runId: res.runId,
       lastSeq: 0,
@@ -377,11 +377,11 @@ export class AgentClient {
     options: Omit<StreamRunOptions, "conversationUid"> = {}
   ): Promise<string | null> {
     const active = await this.getActiveRun(conversationUid, { signal: options.signal });
-    const localCkpt = this.seqStore.getConversationRun(conversationUid);
+    const localCkpt = await this.seqStore.getConversationRun(conversationUid);
     const targetRunId = active.activeRunId;
     if (!targetRunId) {
       if (localCkpt) {
-        this.seqStore.clearConversationRun(conversationUid);
+        await this.seqStore.clearConversationRun(conversationUid);
       }
       return null;
     }
