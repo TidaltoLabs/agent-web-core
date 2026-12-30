@@ -142,6 +142,14 @@ export function toNullableNonNegativeFinite(raw: unknown): number | null {
 }
 
 /**
+ * 严格将候选值转换为 `[0, 1]` 闭区间内的有限数字或 `null`（越界、`NaN`、`Infinity` 与非法值归为 `null`）。
+ */
+export function toNullableUnitInterval(raw: unknown): number | null {
+  const num = toNullableFiniteScore(raw);
+  return num !== null && num >= 0 && num <= 1 ? num : null;
+}
+
+/**
  * 判定过拟合差距是否达到阈值（校验双侧为非负有限数且阈值非负有限，并附带 `1e-9` IEEE 754 容差）。
  */
 export function isOverfitGapReached(
@@ -569,15 +577,19 @@ export interface OverfitWarningItem {
 }
 
 /**
- * 提取 `checkpointSha` / `contentSha256` 短指纹（默认 8 位，最少 4 位；缺失或空值返回 `"unknown"`）。
+ * 提取 `checkpointSha` / `contentSha256` 短指纹（默认 8 位，最少 4 位；缺失或空值返回 `fallback`，默认 `"unknown"`）。
  */
-export function formatShortSha(sha: string | null | undefined, length = 8): string {
+export function formatShortSha(
+  sha: string | null | undefined,
+  length = 8,
+  fallback = "unknown"
+): string {
   if (typeof sha !== "string") {
-    return "unknown";
+    return fallback;
   }
   const cleaned = sha.trim().replace(/^sha256:/i, "");
   if (!cleaned) {
-    return "unknown";
+    return fallback;
   }
   const normalizedLen = Number.isFinite(length) ? Math.floor(length) : 8;
   return cleaned.slice(0, Math.max(4, normalizedLen));

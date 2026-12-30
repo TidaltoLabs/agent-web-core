@@ -207,11 +207,12 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
   });
 
   describe("parseEvolveReplayStats", () => {
-    it("非普通对象返回 null；对象内部缺失与非法值严格保持 null 且不伪造 hitRate", () => {
+    it("非普通对象、空对象或全部字段非法时返回 null（F1 契约收紧）", () => {
       expect(parseEvolveReplayStats(null)).toBeNull();
       expect(parseEvolveReplayStats(undefined)).toBeNull();
       expect(parseEvolveReplayStats([])).toBeNull();
       expect(parseEvolveReplayStats("bad")).toBeNull();
+      expect(parseEvolveReplayStats({})).toBeNull();
 
       expect(
         parseEvolveReplayStats({
@@ -225,21 +226,7 @@ describe("V1.4.0 · @tidaltolabs/agent-state 演进诊断纯函数", () => {
           offlineOnly: "true",
           onMiss: 123
         })
-      ).toEqual({
-        hits: null,
-        misses: null,
-        hitRate: null,
-        missedTools: null,
-        realHandlerCalls: null,
-        fixtureEntries: null,
-        fixtureSha256: null,
-        offlineOnly: null,
-        onMiss: null,
-        recordedCalls: null,
-        skippedCalls: null,
-        totalCalls: null,
-        uniqueTools: null
-      });
+      ).toBeNull();
     });
 
     it("完整归一化 camelCase 与 snake_case 录播回放证明并保留零值与空数组", () => {

@@ -35,8 +35,21 @@ export {
   type EvolveReplayStatsView,
   type EvolveRunDiagnosticsView,
   type EvolveTokenBreakdownView,
+  type FlattenThreeSetDiagnosticsOptions,
   type ThreeSetDiagnosticRow
 } from "./evolve-diagnostics.js";
+export {
+  buildEvolveNarrativeFacts,
+  type BuildEvolveNarrativeFactsOptions,
+  type EvolveNarrativeDeltaItem,
+  type EvolveNarrativeDeltaSet,
+  type EvolveNarrativeFacts,
+  type EvolveNarrativeOutcomeCategory,
+  type EvolveNarrativeReplaySafety,
+  type EvolveNarrativeTokenUsage,
+  type EvolveReasoningRatioBasis,
+  type EvolveReplaySafetyStatus
+} from "./evolve-narrative.js";
 export {
   ConversationSessionController,
   normalizeConversationTurns,

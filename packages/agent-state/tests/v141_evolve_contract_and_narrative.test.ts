@@ -1,0 +1,498 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildEvolveNarrativeFacts,
+  flattenThreeSetDiagnostics,
+  formatShortSha,
+  parseEvalReportDiagnostics,
+  parseEvolveReplayStats,
+  parseEvolveRunDiagnostics,
+  type EvolveNarrativeOutcomeCategory,
+  type EvolveRunDiagnosticsView
+} from "../src/index.js";
+
+describe("V1.4.1 · F1 契约收紧", () => {
+  describe("parseEvolveReplayStats 契约与 hitRate [0, 1] 边界", () => {
+    it("全空对象与越界/非法 hit_rate 返回 null", () => {
+      expect(parseEvolveReplayStats({})).toBeNull();
+      expect(parseEvolveReplayStats({ hit_rate: 1.5 })).toBeNull();
+      expect(parseEvolveReplayStats({ hit_rate: -0.2 })).toBeNull();
+      expect(parseEvolveReplayStats({ hitRate: Number.NaN })).toBeNull();
+      expect(parseEvolveReplayStats({ hitRate: Number.POSITIVE_INFINITY })).toBeNull();
+      expect(parseEvolveReplayStats({ hitRate: Number.NEGATIVE_INFINITY })).toBeNull();
+      expect(parseEvolveReplayStats({ hitRate: 1.0001 })).toBeNull();
+      expect(parseEvolveReplayStats({ hitRate: -0.0001 })).toBeNull();
+      expect(parseEvolveReplayStats({ unknown_field: 123 })).toBeNull();
+    });
+
+    it("部分有效对象保留合法字段，未传字段严格保持 null 不伪造 0", () => {
+      expect(
+        parseEvolveReplayStats({
+          fixture_entries: 5,
+          real_handler_calls: 0
+        })
+      ).toEqual({
+        hits: null,
+        misses: null,
+        hitRate: null,
+        missedTools: null,
+        realHandlerCalls: 0,
+        fixtureEntries: 5,
+        fixtureSha256: null,
+        offlineOnly: null,
+        onMiss: null,
+        recordedCalls: null,
+        skippedCalls: null,
+        totalCalls: null,
+        uniqueTools: null
+      });
+    });
+
+    it("显式传入数组形态 missed_tools: [] 视为有效对象", () => {
+      const parsed = parseEvolveReplayStats({ missed_tools: [] });
+      expect(parsed).not.toBeNull();
+      expect(parsed?.missedTools).toEqual([]);
+      expect(parsed?.hits).toBeNull();
+      expect(parsed?.misses).toBeNull();
+      expect(parsed?.hitRate).toBeNull();
+      expect(parsed?.realHandlerCalls).toBeNull();
+    });
+
+    it("部分有效对象中的越界 hit_rate 归为 null 而不丢弃其余合法字段", () => {
+      const parsed = parseEvolveReplayStats({
+        hits: 3,
+        misses: 1,
+        hit_rate: 1.5
+      });
+      expect(parsed).toMatchObject({
+        hits: 3,
+        misses: 1,
+        hitRate: null
+      });
+      expect(parseEvolveReplayStats({ hit_rate: 0 })?.hitRate).toBe(0);
+      expect(parseEvolveReplayStats({ hit_rate: 1 })?.hitRate).toBe(1);
+    });
+  });
+
+  describe("flattenThreeSetDiagnostics 零计数过滤", () => {
+    it("默认过滤 count <= 0 的失败码行，includeZeroCounts: true 时保留", () => {
+      const evalView = parseEvalReportDiagnostics({
+        diag: {
+          failure_breakdown: {
+            timeout: 2,
+            zero_code: 0,
+            alpha_err: 1
+          },
+          sample_notes: [{ case_id: "c1", passed: false, stage: "eval", reason: "timeout" }]
+        },
+        regression: {
+          failure_breakdown: {
+            only_zero: 0
+          }
+        }
+      });
+
+      const defaultRows = flattenThreeSetDiagnostics(evalView);
+      expect(defaultRows).toEqual([
+        { kind: "failure_breakdown", setName: "diag", code: "timeout", count: 2 },
+        { kind: "failure_breakdown", setName: "diag", code: "alpha_err", count: 1 },
+        { kind: "sample_note", setName: "diag", caseId: "c1", passed: false, stage: "eval", reason: "timeout" }
+      ]);
+
+      const withZeroRows = flattenThreeSetDiagnostics(evalView, { includeZeroCounts: true });
+      expect(withZeroRows).toEqual([
+        { kind: "failure_breakdown", setName: "diag", code: "timeout", count: 2 },
+        { kind: "failure_breakdown", setName: "diag", code: "alpha_err", count: 1 },
+        { kind: "failure_breakdown", setName: "diag", code: "zero_code", count: 0 },
+        { kind: "sample_note", setName: "diag", caseId: "c1", passed: false, stage: "eval", reason: "timeout" },
+        { kind: "failure_breakdown", setName: "regression", code: "only_zero", count: 0 }
+      ]);
+    });
+  });
+
+  describe("formatShortSha 自定义 fallback", () => {
+    it("支持第 3 参数 fallback，并保持 1/2 参调用完全兼容", () => {
+      expect(formatShortSha(null, 8, "-")).toBe("-");
+      expect(formatShortSha(undefined, 8, "N/A")).toBe("N/A");
+      expect(formatShortSha("   ", 8, "-")).toBe("-");
+      expect(formatShortSha("sha256:   ", 8, "-")).toBe("-");
+      expect(formatShortSha("sha256:abcdef0123456789", 6, "-")).toBe("abcdef");
+      expect(formatShortSha(null)).toBe("unknown");
+      expect(formatShortSha("sha256:abcdef0123456789")).toBe("abcdef01");
+      expect(formatShortSha("sha256:abcdef0123456789", 6)).toBe("abcdef");
+    });
+  });
+});
+
+describe("V1.4.1 · F6 buildEvolveNarrativeFacts 纯数据结构摘要构建器", () => {
+  it("非法/空输入返回安全默认结构，无崩溃", () => {
+    for (const bad of [null, undefined, "bad", 42, [], new Date()]) {
+      const facts = buildEvolveNarrativeFacts(bad as unknown as EvolveRunDiagnosticsView);
+      expect(facts).toEqual({
+        outcomeCategory: "unknown",
+        stage: null,
+        gatePassed: null,
+        overfitSuspected: null,
+        candidateSource: null,
+        deltas: {
+          diag: { baseline: null, candidate: null, delta: null },
+          regression: { baseline: null, candidate: null, delta: null },
+          holdout: { baseline: null, candidate: null, delta: null }
+        },
+        outcomeDimensions: [],
+        topFailures: [],
+        totalFailureCount: 0,
+        replaySafety: {
+          status: "unrecorded",
+          hits: null,
+          misses: null,
+          hitRate: null,
+          realHandlerCalls: null
+        },
+        tokenUsage: {
+          totalTokens: null,
+          reasoningTokens: null,
+          reasoningRatio: null,
+          reasoningRatioBasis: null,
+          highReasoningShare: false,
+          costUsd: null
+        }
+      });
+    }
+  });
+
+  it("完整覆盖全部 10 类 outcomeCategory", () => {
+    const cases: Array<{
+      label: string;
+      input: EvolveRunDiagnosticsView | ReturnType<typeof parseEvalReportDiagnostics>;
+      expected: EvolveNarrativeOutcomeCategory;
+    }> = [
+      {
+        label: "promoted",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r1", stage: "promoted" }),
+        expected: "promoted"
+      },
+      {
+        label: "awaiting_review",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r2", stage: "awaiting_review" }),
+        expected: "awaiting_review"
+      },
+      {
+        label: "kept_base_overfit",
+        input: parseEvolveRunDiagnostics({
+          evolveRunId: "r3",
+          stage: "rejected",
+          overfitSuspected: true
+        }),
+        expected: "kept_base_overfit"
+      },
+      {
+        label: "kept_base_gate_rejected (gatePassed=false)",
+        input: parseEvolveRunDiagnostics({
+          evolveRunId: "r4",
+          stage: "rejected",
+          evalSummary: { gatePassed: false }
+        }),
+        expected: "kept_base_gate_rejected"
+      },
+      {
+        label: "kept_base_gate_rejected (rejected with candidate)",
+        input: parseEvolveRunDiagnostics({
+          evolveRunId: "r4b",
+          stage: "rejected",
+          resultCheckpointId: "ckpt_cand"
+        }),
+        expected: "kept_base_gate_rejected"
+      },
+      {
+        label: "kept_base_no_candidate",
+        input: parseEvolveRunDiagnostics({
+          evolveRunId: "r5",
+          stage: "rejected"
+        }),
+        expected: "kept_base_no_candidate"
+      },
+      {
+        label: "budget_exceeded",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r6", stage: "budget_exceeded" }),
+        expected: "budget_exceeded"
+      },
+      {
+        label: "failed",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r7", stage: "failed" }),
+        expected: "failed"
+      },
+      {
+        label: "cancelled",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r8", stage: "cancelled" }),
+        expected: "cancelled"
+      },
+      {
+        label: "in_progress (probing)",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r9", stage: "probing" }),
+        expected: "in_progress"
+      },
+      {
+        label: "in_progress (eval_gating)",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r9b", stage: "eval_gating" }),
+        expected: "in_progress"
+      },
+      {
+        label: "unknown stage",
+        input: parseEvolveRunDiagnostics({ evolveRunId: "r10", stage: "custom_unknown" }),
+        expected: "unknown"
+      },
+      {
+        label: "report-only overfit",
+        input: parseEvalReportDiagnostics({ gate_verdict: { passed: false, overfit_suspected: true } }),
+        expected: "kept_base_overfit"
+      },
+      {
+        label: "report-only gate rejected",
+        input: parseEvalReportDiagnostics({ gate_verdict: { passed: false } }),
+        expected: "kept_base_gate_rejected"
+      },
+      {
+        label: "report-only no verdict",
+        input: parseEvalReportDiagnostics({ gate_verdict: { passed: true } }),
+        expected: "unknown"
+      }
+    ];
+
+    for (const tc of cases) {
+      expect(buildEvolveNarrativeFacts(tc.input).outcomeCategory, tc.label).toBe(tc.expected);
+    }
+  });
+
+  it("deltas 严守 null != 0；同时支持 EvalReportDiagnosticsView 与 EvolveRunDiagnosticsView", () => {
+    const report = parseEvalReportDiagnostics({
+      baseline: {
+        diag: { pass_rate: 0.6 },
+        regression: { pass_rate: 0.8 },
+        holdout: { pass_rate: null }
+      },
+      best_candidate: {
+        diag: { pass_rate: 0.85 },
+        regression: { pass_rate: 0.8 },
+        holdout: { pass_rate: 0.7 }
+      },
+      outcomes: [
+        { dimension: "INV", status: "accepted" },
+        { dimension: " DOM ", status: "rejected" },
+        { dimension: "INV", status: "accepted" },
+        { dimension: "__proto__", status: "bad" },
+        { dimension: "constructor", status: "bad" },
+        { dimension: "prototype", status: "bad" }
+      ]
+    });
+
+    const facts = buildEvolveNarrativeFacts(report);
+    expect(facts.candidateSource).toBe("best_candidate");
+    expect(facts.deltas.diag.baseline).toBe(0.6);
+    expect(facts.deltas.diag.candidate).toBe(0.85);
+    expect(facts.deltas.diag.delta).toBeCloseTo(0.25, 10);
+    expect(facts.deltas.regression).toEqual({ baseline: 0.8, candidate: 0.8, delta: 0 });
+    expect(facts.deltas.holdout).toEqual({ baseline: null, candidate: 0.7, delta: null });
+    expect(facts.outcomeDimensions).toEqual(["INV", "DOM"]);
+  });
+
+  it("topFailures 聚合 candidate ?? baseline 有效 count > 0，按降序+字典序截取并防原型污染", () => {
+    const withCandidate = parseEvalReportDiagnostics({
+      baseline: {
+        diag: { failure_breakdown: { base_only: 99 } }
+      },
+      candidate: {
+        diag: {
+          failure_breakdown: {
+            timeout: 2,
+            zero_ignored: 0,
+            beta_err: 2,
+            alpha_err: 2,
+            "__proto__": 10,
+            constructor: 5,
+            prototype: 4
+          }
+        },
+        holdout: {
+          failure_breakdown: {
+            timeout: 3,
+            delta_err: 1
+          }
+        }
+      }
+    });
+
+    const candFacts = buildEvolveNarrativeFacts(withCandidate);
+    expect(candFacts.totalFailureCount).toBe(10);
+    expect(candFacts.topFailures).toEqual([
+      { code: "timeout", count: 5, sets: ["diag", "holdout"] },
+      { code: "alpha_err", count: 2, sets: ["diag"] },
+      { code: "beta_err", count: 2, sets: ["diag"] }
+    ]);
+
+    const limitedFacts = buildEvolveNarrativeFacts(withCandidate, { topFailureLimit: 2 });
+    expect(limitedFacts.topFailures).toHaveLength(2);
+    expect(limitedFacts.totalFailureCount).toBe(10);
+
+    const zeroLimitFacts = buildEvolveNarrativeFacts(withCandidate, { topFailureLimit: 0 });
+    expect(zeroLimitFacts.topFailures).toEqual([]);
+    expect(zeroLimitFacts.totalFailureCount).toBe(10);
+
+    const badLimitFacts = buildEvolveNarrativeFacts(withCandidate, { topFailureLimit: -5 });
+    expect(badLimitFacts.topFailures).toHaveLength(3);
+
+    // 无 candidate 时回落至 baseline
+    const baselineOnly = parseEvalReportDiagnostics({
+      baseline: {
+        diag: { failure_breakdown: { base_err: 4, zero_skip: 0 } }
+      }
+    });
+    const baseFacts = buildEvolveNarrativeFacts(baselineOnly);
+    expect(baseFacts.totalFailureCount).toBe(4);
+    expect(baseFacts.topFailures).toEqual([{ code: "base_err", count: 4, sets: ["diag"] }]);
+  });
+
+  it("replaySafety 覆盖全部 4 种状态并严格 Fail-Closed", () => {
+    const mkRun = (replayStats: Record<string, unknown> | null) =>
+      parseEvolveRunDiagnostics({
+        evolveRunId: "rp",
+        stage: "promoted",
+        evalSummary: replayStats ? { replay_stats: replayStats } : {}
+      });
+
+    expect(buildEvolveNarrativeFacts(mkRun(null)).replaySafety.status).toBe("unrecorded");
+    expect(
+      buildEvolveNarrativeFacts(mkRun({ hits: 10, misses: 0, hit_rate: 1 })).replaySafety.status
+    ).toBe("unrecorded");
+    expect(
+      buildEvolveNarrativeFacts(
+        mkRun({ hits: 10, misses: 0, hit_rate: 1, real_handler_calls: 0 })
+      ).replaySafety
+    ).toEqual({
+      status: "verified_zero_real_calls",
+      hits: 10,
+      misses: 0,
+      hitRate: 1,
+      realHandlerCalls: 0
+    });
+    expect(
+      buildEvolveNarrativeFacts(
+        mkRun({ hits: 8, misses: 2, hit_rate: 0.8, real_handler_calls: 0 })
+      ).replaySafety.status
+    ).toBe("partial_replay_zero_real_calls");
+    expect(
+      buildEvolveNarrativeFacts(
+        mkRun({ fixture_entries: 5, real_handler_calls: 0 })
+      ).replaySafety.status
+    ).toBe("partial_replay_zero_real_calls");
+    expect(
+      buildEvolveNarrativeFacts(
+        mkRun({ hits: 5, misses: 0, hit_rate: 1, real_handler_calls: 2 })
+      ).replaySafety.status
+    ).toBe("real_calls_detected");
+  });
+
+  it("tokenUsage 计算 completion/total 口径占比并防御零/负/非有限分母与非法阈值", () => {
+    // 优先 completion 口径
+    const completionRun = parseEvolveRunDiagnostics({
+      evolveRunId: "tk1",
+      stage: "promoted",
+      tokensUsed: 1000,
+      costUsd: 0.25,
+      evalSummary: {
+        token_breakdown: {
+          prompt_tokens: 600,
+          completion_tokens: 400,
+          reasoning_tokens: 240
+        }
+      }
+    });
+    expect(buildEvolveNarrativeFacts(completionRun).tokenUsage).toEqual({
+      totalTokens: 1000,
+      reasoningTokens: 240,
+      reasoningRatio: 0.6,
+      reasoningRatioBasis: "completion",
+      highReasoningShare: true,
+      costUsd: 0.25
+    });
+
+    // 自定义阈值与非法/负阈值拒绝
+    expect(
+      buildEvolveNarrativeFacts(completionRun, { highReasoningRatioThreshold: 0.7 }).tokenUsage
+        .highReasoningShare
+    ).toBe(false);
+    expect(
+      buildEvolveNarrativeFacts(completionRun, { highReasoningRatioThreshold: -0.1 }).tokenUsage
+        .highReasoningShare
+    ).toBe(false);
+    expect(
+      buildEvolveNarrativeFacts(completionRun, { highReasoningRatioThreshold: Number.NaN })
+        .tokenUsage.highReasoningShare
+    ).toBe(false);
+    expect(
+      buildEvolveNarrativeFacts(completionRun, {
+        highReasoningRatioThreshold: Number.POSITIVE_INFINITY
+      }).tokenUsage.highReasoningShare
+    ).toBe(false);
+
+    // completion 缺失或为 0 时回落 total 口径
+    const totalFallbackRun = parseEvolveRunDiagnostics({
+      evolveRunId: "tk2",
+      stage: "promoted",
+      tokensUsed: 1000,
+      evalSummary: {
+        token_breakdown: {
+          completion_tokens: 0,
+          reasoning_tokens: 500
+        }
+      }
+    });
+    expect(buildEvolveNarrativeFacts(totalFallbackRun).tokenUsage).toEqual({
+      totalTokens: 1000,
+      reasoningTokens: 500,
+      reasoningRatio: 0.5,
+      reasoningRatioBasis: "total",
+      highReasoningShare: true,
+      costUsd: null
+    });
+
+    // 非有限/负/零分母安全返回 null
+    const badDenominator: EvolveRunDiagnosticsView = {
+      ...totalFallbackRun,
+      tokensUsed: -100,
+      costUsd: Number.NaN,
+      tokenBreakdown: {
+        promptTokens: 100,
+        completionTokens: Number.POSITIVE_INFINITY,
+        cachedTokens: null,
+        reasoningTokens: 50
+      }
+    };
+    expect(buildEvolveNarrativeFacts(badDenominator).tokenUsage).toEqual({
+      totalTokens: null,
+      reasoningTokens: 50,
+      reasoningRatio: null,
+      reasoningRatioBasis: null,
+      highReasoningShare: false,
+      costUsd: null
+    });
+  });
+
+  it("结果字段不含硬编码中英文 UI 展示文案", () => {
+    const run = parseEvolveRunDiagnostics({
+      evolveRunId: "pure",
+      stage: "promoted",
+      tokensUsed: 500,
+      evalSummary: {
+        baseline: { diag: { pass_rate: 0.5 } },
+        candidate: {
+          diag: { pass_rate: 0.9, failure_breakdown: { err_a: 1 } }
+        },
+        replay_stats: { hits: 5, misses: 0, hit_rate: 1, real_handler_calls: 0 },
+        token_breakdown: { completion_tokens: 200, reasoning_tokens: 120 },
+        outcomes: [{ dimension: "INV", status: "accepted" }]
+      }
+    });
+    const serialized = JSON.stringify(buildEvolveNarrativeFacts(run));
+    expect(serialized).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+});

@@ -6,6 +6,7 @@ import {
   toNullableNonNegativeFinite,
   toNullableNonNegativeInt,
   toNullableString,
+  toNullableUnitInterval,
   type EvolveRunRecord
 } from "./checkpoint-series.js";
 import { isPlainRecord } from "./turn-clone.js";
@@ -178,6 +179,14 @@ export interface EvolveRunDiagnosticsView {
 }
 
 /**
+ * `flattenThreeSetDiagnostics` 可选参数。
+ */
+export interface FlattenThreeSetDiagnosticsOptions {
+  /** 是否保留 `count <= 0` 的失败码聚合行（默认 `false`，过滤零计数行）。 */
+  readonly includeZeroCounts?: boolean;
+}
+
+/**
  * 三集拍平后的诊断表格行（区分失败分布聚合行与样本判定明细行）。
  */
 export type ThreeSetDiagnosticRow =
@@ -310,7 +319,10 @@ export function parseEvolveTokenBreakdown(
 
 /**
  * 解析并归一化离线录播回放统计证明对象。
- * 入参非普通对象时返回 `null`；对象内部缺失或非法字段严格保持 `null`，不伪造 `hitRate` 或计数。
+ * - 入参非普通对象时返回 `null`；
+ * - `hitRate` 经 `toNullableUnitInterval` 强制校验 `0 <= hitRate <= 1`（越界、`NaN`、`Infinity` 归为 `null`）；
+ * - 至少需有 1 个受识别字段有效（有效数值/布尔/字符串，或显式传入数组形态的 `missedTools`/`missed_tools`/`uniqueTools`/`unique_tools`），
+ *   全空 `{}` 或全非法对象返回 `null`；部分有效时未传或非法字段严格保持 `null`，不伪造 `0` 或 `hitRate`。
  */
 export function parseEvolveReplayStats(
   raw: unknown,
@@ -320,10 +332,10 @@ export function parseEvolveReplayStats(
     return null;
   }
   const acceptSnakeCase = options?.acceptSnakeCase ?? true;
-  return {
+  const parsed: EvolveReplayStatsView = {
     hits: toNullableNonNegativeInt(readDual(raw, "hits", "hits", acceptSnakeCase)),
     misses: toNullableNonNegativeInt(readDual(raw, "misses", "misses", acceptSnakeCase)),
-    hitRate: toNullableNonNegativeFinite(readDual(raw, "hitRate", "hit_rate", acceptSnakeCase)),
+    hitRate: toNullableUnitInterval(readDual(raw, "hitRate", "hit_rate", acceptSnakeCase)),
     missedTools: toNullableStringArray(
       readDual(raw, "missedTools", "missed_tools", acceptSnakeCase)
     ),
@@ -349,6 +361,8 @@ export function parseEvolveReplayStats(
     ),
     uniqueTools: toNullableStringArray(readDual(raw, "uniqueTools", "unique_tools", acceptSnakeCase))
   };
+  const hasAnyValidField = Object.values(parsed).some((value) => value !== null);
+  return hasAnyValidField ? parsed : null;
 }
 
 function parseFailureBreakdown(raw: unknown): Readonly<Record<string, number>> {
@@ -832,22 +846,25 @@ export function parseEvolveRunDiagnostics(
 /**
  * 将 `diag` / `regression` / `holdout` 三集的 `failureBreakdown` 与 `sampleNotes`
  * 拍平为带 `setName` 标记的表格行数组，直接适配任意 UI 表格组件（零 UI 文案/颜色）。
+ * 默认过滤 `count <= 0` 的失败码聚合行，可通过 `options.includeZeroCounts = true` 显式保留。
  */
 export function flattenThreeSetDiagnostics(
-  evalView: EvalReportDiagnosticsView | null | undefined
+  evalView: EvalReportDiagnosticsView | null | undefined,
+  options?: FlattenThreeSetDiagnosticsOptions
 ): ThreeSetDiagnosticRow[] {
   if (!evalView) {
     return [];
   }
+  const includeZeroCounts = options?.includeZeroCounts ?? false;
   const rows: ThreeSetDiagnosticRow[] = [];
   for (const setName of EVAL_SET_NAMES) {
     const setView = evalView[setName];
     if (!setView) {
       continue;
     }
-    const breakdownEntries = Object.entries(setView.failureBreakdown).sort(
-      (a, b) => b[1] - a[1] || compareAscii(a[0], b[0])
-    );
+    const breakdownEntries = Object.entries(setView.failureBreakdown)
+      .filter(([, count]) => includeZeroCounts || count > 0)
+      .sort((a, b) => b[1] - a[1] || compareAscii(a[0], b[0]));
     for (const [code, count] of breakdownEntries) {
       rows.push({
         kind: "failure_breakdown",
